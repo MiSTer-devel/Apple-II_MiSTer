@@ -64,7 +64,9 @@ localparam SEAM_RUN_WIDE = 1'b0;
 reg [5:0] shift_reg = 0;
 reg last_hbl = 0;
 reg [10:0] hcount = 0;
-reg [5:0] vcount = 0;
+// vcount counts blanking lines to place VGA_VS; it must not wrap during blanking.
+// PAL blanks 120 lines, 6 bits wrap at 64, so VGA_VS fired twice per field -> shaky RGB.
+reg [7:0] vcount = 0;
 reg vbl_delayed = 0;
 
 reg [23:0] previous_line_rgb [0:559];
