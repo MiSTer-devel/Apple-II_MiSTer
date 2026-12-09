@@ -43,6 +43,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/osk/virtual_keyboard_controll
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/osk/virtual_keyboard_overlay.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/drive_status_overlay.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/floppy_sound.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/hdv_seek_sound.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestates/savestate_manager.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestates/savestate_ddr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestates/savestate_hotkeys.sv

@@ -119,6 +119,7 @@ parameter CONF_STR = {
 	// Disk drive sound: taps on the WOZ flux drives (step/track-0/IO +
 	// motor); boot default On (2x) via the one-shot write in status_in.
 	"P3o12,Disk drive sound,Off,On (2x),On (4x);",
+	"P3oI,Hard disk sound,Off,On;",
 	"P3-;",
 	"P4,Virtual keyboard;",
 	"P4-;",
@@ -395,10 +396,23 @@ joystick_input joystick_input
 
 wire [9:0] core_audio_l, core_audio_r;
 wire [9:0] floppy_audio_l, floppy_audio_r;
+
+// HDV seek voice contribution. Declared here so the mixer below can use it;
+// the instance lives with the other hdd_* signals further down.
+wire signed [15:0] hdv_sample;
+wire               hdv_sample_tick;  // 48 kHz tick
+wire [15:0]        hdv_sector;       // = sd_lba[1][15:0], from hdd.vhd
+localparam integer HDV_GAIN_SHIFT = 4;   // preset Q peak ~1550 -> ~97 of 1023
+// Signed, width-exact slice ahead of the shift; a narrower one would wrap.
+wire signed [13:0] hdv_voice = $signed(hdv_sample[13:0]) >>> HDV_GAIN_SHIFT;
 wire [10:0] audio_l_sum = {1'b0, core_audio_l} + {1'b0, floppy_audio_l};
 wire [10:0] audio_r_sum = {1'b0, core_audio_r} + {1'b0, floppy_audio_r};
-wire [9:0] audio_l = audio_l_sum[10] ? 10'h3FF : audio_l_sum[9:0];
-wire [9:0] audio_r = audio_r_sum[10] ? 10'h3FF : audio_r_sum[9:0];
+// $signed() on the concat is required: unsigned operands would wrap a
+// negative voice to 1023. Both ends are clamped.
+wire signed [14:0] audio_l_mix = $signed({2'b00, audio_l_sum}) + hdv_voice;
+wire [9:0] audio_l = audio_l_mix < 0 ? 10'd0 : (audio_l_mix > 1023 ? 10'h3FF : audio_l_mix[9:0]);
+wire signed [14:0] audio_r_mix = $signed({2'b00, audio_r_sum}) + hdv_voice;
+wire [9:0] audio_r = audio_r_mix < 0 ? 10'd0 : (audio_r_mix > 1023 ? 10'h3FF : audio_r_mix[9:0]);
 
 assign AUDIO_L = {1'b0, audio_l, 5'd0};
 assign AUDIO_R = {1'b0, audio_r, 5'd0};
@@ -874,6 +888,21 @@ savestate_ddr #(.BASE_ADDR(29'h07C00000)) ddr_ss (
 reg  hdd_mounted = 0;
 wire hdd_read;
 wire hdd_write;
+
+hdv_seek_sound hdv_seek_sound_i
+(
+	.clk(clk_sys),
+	.reset(RESET | status[0] | buttons[1] | virtual_keyboard_reset | soft_reset),
+	.enable(status[50]),
+	.cmd_valid(hdd_read | hdd_write),
+	.cmd_sector(hdv_sector),
+	.mounted(hdd_mounted),
+	.sample(hdv_sample),
+	.sample_tick(hdv_sample_tick)
+);
+
+// routed via a wire: Quartus 17 is happier than with a nested part-select
+assign hdv_sector = sd_lba[1][15:0];
 reg  hdd_protect;
 reg  cpu_wait_hdd = 0;
 
