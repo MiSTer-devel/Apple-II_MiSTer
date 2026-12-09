@@ -54,6 +54,9 @@ module video_pipeline
   input  wire [1:0]  comp_bright_st,   // {0,-16,+16,+32} (state 0 = no offset)
   input  wire [1:0]  comp_sat_st,      // {0,-16,+16,+32} (state 0 = no offset)
   input  wire [1:0]  comp_contrast_st, // {0,-16,+16,+32} (state 0 = no offset)
+  // Optional frame-origin trim added on top of the automatic per-mode
+  // alignment; zero leaves the picture unchanged.
+  input  wire [3:0]  HSHIFT,
   // Selected RGB and timing.
   output wire [7:0]  R,
   output wire [7:0]  G,
@@ -88,6 +91,7 @@ module video_pipeline
     .COL80(COL80),
     .DHIRES_MODE(DHIRES_MODE),
     .TEXT_MODE(TEXT_MODE),
+    .HSHIFT(HSHIFT),
     .HBL(HBL),
     .VBL(VBL),
     .VGA_HS(hs_vga),
@@ -267,23 +271,28 @@ module video_pipeline
   localparam HSHIFT_MAX  = HSHIFT_COMP;
   // Shift the composite HS/HBL window by the same amount when smoothing is on so the picture stays centered.
   localparam [3:0] HSHIFT_SMOOTH = 4'd7;
-  localparam HSHIFT_PIPE = HSHIFT_MAX + HSHIFT_SMOOTH + 3;  // pipe must reach the max index (+3 margin)
-  // NOTE: HSHIFT_COMP + HSHIFT_SMOOTH must stay <= 31 (5-bit index space;
-  // 14 + 7 = 21). The +3 margin keeps the shift register one step longer
-  // than the largest selectable tap.
-  reg  [HSHIFT_PIPE:0] hb_c_pipe, hs_c_pipe;  // stages 0..HSHIFT_PIPE
+  // Sync delay line, deep enough for the largest selectable tap.
+  localparam HSHIFT_PIPE = HSHIFT_MAX + HSHIFT_SMOOTH + 15 + 4;
+  localparam [5:0] HSHIFT_TOP = HSHIFT_PIPE[5:0] - 6'd1;
+  reg  [HSHIFT_PIPE:0] hb_c_pipe, hs_c_pipe;  // every stage is written
   always @(posedge CLK_14M) begin
     if (machine_ce) begin
       hb_c_pipe <= {hb_c_pipe[HSHIFT_PIPE-1:0], hb_c_out};
       hs_c_pipe <= {hs_c_pipe[HSHIFT_PIPE-1:0], hs_c};  // raw sync, not hs_c_out
     end
   end
-  // HGR80 (quirk state) uses the tap that aligns its CTV content to x0
-  // (base idx 13, +7 with smear, within HSHIFT_PIPE); all other modes
-  // keep the unconditional -8 (idx 6) reference alignment.
-  wire [4:0] hshift_idx = HSHIFT_COMP[4:0]
-                        + ((p_smear != 4'd0) ? {1'b0, HSHIFT_SMOOTH} : 5'd0)
-                        - (HGR80_MODE ? 5'd1 : 5'd8);
+  // Per-mode tap base aligns the composite picture to the native screen edge;
+  // a deeper tap moves the picture left. 
+  wire [4:0] cs_req = (HGR_MODE || HGR80_MODE) ? (5'd2 + {1'b0, HSHIFT})
+                        : (COL80 && !TEXT_MODE) ? (5'd1 + {1'b0, HSHIFT})
+                        : (COL80 && TEXT_MODE)  ? (5'd0 + {1'b0, HSHIFT})
+                        :                         (5'd7 + {1'b0, HSHIFT});
+  wire [5:0] hshift_idx_w = {1'b0, HSHIFT_COMP[4:0]}
+                          + ((p_smear != 4'd0) ? {2'b00, HSHIFT_SMOOTH} : 6'd0)
+                          - (HGR80_MODE ? 6'd1 : 6'd8)
+                          + {1'b0, cs_req};
+  wire [5:0] hshift_idx   = (hshift_idx_w > HSHIFT_TOP) ? HSHIFT_TOP
+                                                        : hshift_idx_w;
   wire       hb_c_s = hb_c_pipe[hshift_idx];
   wire       hs_c_s = hs_c_pipe[hshift_idx];
 

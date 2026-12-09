@@ -91,6 +91,8 @@ parameter CONF_STR = {
 	"P2-;",
 	"P2OG,Pixel Clock,Double,Normal;",
 	"P2OL,Lo-Res Text,Clean,Composite;",
+	// Manual H trim for debugging (alignment is now automatic per video mode)
+	// "P2O[4:1],H shift,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15;",
 	// NTSC fine-tune knobs all retired (Hue/Bright/Sat/Contrast commented out
 	// for easy restore)
 	// "P2O[125:124],NTSC Hue,0,3,6,9;",
@@ -551,6 +553,7 @@ apple2_top apple2_top
 	.use_composite(use_composite),
 	.comp_preset(comp_preset),
 	.comp_hue_adj(5'd0),
+	.HSHIFT(4'd0),   // debug shift disabled, only use for testing
 	.comp_bright_st(2'd0),
 	.comp_sat_st(2'd0),
 	.comp_contrast_st(2'd0),
