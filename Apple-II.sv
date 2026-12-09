@@ -114,6 +114,8 @@ parameter CONF_STR = {
 	"P3OHI,Paddle as analog,No,X,Y;",
 	"P3o46,Analog X center,0,-16,-32,-48,-64,-72,+32,+48;",
 	"P3o7,Joystick mode,Absolute,Relative;",
+	// Relative sub-mode (status[61:60]); bit39 still chooses Absolute/Relative.
+	"P3O[61:60],Relative response,Plain,Fast,Spring,Ramp;",
 	"P3-;",	
 	"P3o3,Disk LED overlay,Yes,No;",
 	// Disk drive sound: taps on the WOZ flux drives (step/track-0/IO +
@@ -306,7 +308,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 		status[119:80],                                          // 85:84 Beeper volume; rest free
 		status[79:65],                                          // bits 65-79 free
 		status[64],                                              // bit 64 free
-		status[63:57],                                          // bits 57-63 free
+		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57-59,62-63 free
 		status[56:55],                                          // bits 55-56 free
 		palette_toggle?mode_req:status[54:52],              // bits 52-54 = Video Mode (P2o[54:52]); hotkey cycle mux
 		status[51:49],                                          // bits 49-51 free (48/49 = savestate F6/F5 action bits)
@@ -378,7 +380,11 @@ wire [15:0] core_joya = virtual_keyboard_active ? 16'h0000 : joya;
 // the OSK is up so its button presses don't double-trigger joy-to-key.
 wire [15:0] core_joyd = virtual_keyboard_active ? 16'h0000 : {joystick_0[15:8], joyd};
 
-joystick_input joystick_input
+// Gamepad response mode: status[39] switches Absolute/Relative, status[61:60]
+// picks the relative response (Relative, Fast, Spring, Ramp).
+wire [1:0] joy_sub  = status[61:60];
+wire [2:0] joy_mode = status[39] ? (3'd1 + {1'b0, joy_sub}) : 3'd0;
+joystick_input_ext joystick_input
 (
 	.clk(clk_sys),
 	.reset(RESET | status[0] | buttons[1] | virtual_keyboard_reset | soft_reset),
@@ -389,7 +395,7 @@ joystick_input joystick_input
 	.paddle_as_x(status[17]),
 	.paddle_as_y(status[18]),
 	.x_center(status[38:36]),
-	.relative_mode(status[39]),
+	.mode(joy_mode),
 	.joy_an(joya),
 	.joy(joyd)
 );
