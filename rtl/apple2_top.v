@@ -69,6 +69,7 @@ module apple2_top (
     comp_contrast_st,
     comp_preset,
     comp_hue_adj,
+    HSHIFT,
     PALMODE,
     ROMSWITCH,
     PS2_Key,
@@ -204,6 +205,7 @@ module apple2_top (
     input  [1:0]  comp_contrast_st;
     input  [1:0]  comp_preset;
     input  [4:0]  comp_hue_adj;
+    input  [3:0]  HSHIFT;
     input         PALMODE;		// PAL/NTSC selection
     input         ROMSWITCH;
 
@@ -640,6 +642,7 @@ module apple2_top (
         .comp_contrast_st(comp_contrast_st),
         .comp_preset(comp_preset),
         .comp_hue_adj(comp_hue_adj),
+        .HSHIFT(HSHIFT),
         .R(r),
         .G(g),
         .B(b),

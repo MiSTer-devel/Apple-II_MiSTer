@@ -31,6 +31,7 @@ module vga_controller(
     input             TEXT_MODE,
     input             COL80,
     input             DHIRES_MODE,
+    input      [3:0]  HSHIFT,   // frame-origin trim, 0..15 cycles
     output reg        VGA_HS,
     output reg        VGA_VS,
     output            VGA_HBL,
@@ -90,6 +91,7 @@ reg raw_active = 0;
 reg raw_vbl = 0;
 reg raw_color_mode = 0;
 reg raw_color_line = 0;
+
 reg seam_timing_active = 0;
 reg seam_vbl = 0;
 reg seam_vbl_d = 0;
@@ -894,6 +896,25 @@ assign VGA_R = filtered_rgb[23:16];
 assign VGA_G = filtered_rgb[15:8];
 assign VGA_B = filtered_rgb[7:0];
 assign VGA_VBL = vbl_delayed;
-assign VGA_HBL = ~filtered_timing_active;
+// Horizontal frame-origin alignment. A per-mode base delay plus an optional
+// trim shifts the blanking strobe only; pixel data is untouched.
+localparam integer HSHIFT_BASE_HR = 0;
+localparam integer HSHIFT_BASE_TX = 7;
+localparam integer HSHIFT_MAX     = 15;
+localparam integer HSHIFT_TOTAL   = HSHIFT_BASE_TX + HSHIFT_MAX;
+
+// Each video mode starts its picture at a different phase, so a per-mode base
+// delay aligns them all to a common screen edge.
+wire [4:0] hshift_req = (HGR_MODE || HGR80_MODE || COL80)
+    ? (HSHIFT_BASE_HR[4:0] + {1'b0, HSHIFT}) : (5'd7 + {1'b0, HSHIFT});
+
+// Delay line for the blanking strobe. It is tapped one stage early so the
+// selected delay is exact; a zero request bypasses the line.
+reg [HSHIFT_TOTAL-1:0] hshift_strobe;
+always @(posedge CLK_14M)
+    hshift_strobe <= {hshift_strobe[HSHIFT_TOTAL-2:0], filtered_timing_active};
+
+assign VGA_HBL = ~((hshift_req == 5'd0) ? filtered_timing_active
+                                        : hshift_strobe[hshift_req - 5'd1]);
 
 endmodule

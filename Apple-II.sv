@@ -91,6 +91,8 @@ parameter CONF_STR = {
 	"P2-;",
 	"P2OG,Pixel Clock,Double,Normal;",
 	"P2OL,Lo-Res Text,Clean,Composite;",
+	// Manual H trim for debugging (alignment is now automatic per video mode)
+	// "P2O[4:1],H shift,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15;",
 	// NTSC fine-tune knobs all retired (Hue/Bright/Sat/Contrast commented out
 	// for easy restore)
 	// "P2O[125:124],NTSC Hue,0,3,6,9;",
@@ -112,11 +114,14 @@ parameter CONF_STR = {
 	"P3OHI,Paddle as analog,No,X,Y;",
 	"P3o46,Analog X center,0,-16,-32,-48,-64,-72,+32,+48;",
 	"P3o7,Joystick mode,Absolute,Relative;",
+	// Relative sub-mode (status[61:60]); bit39 still chooses Absolute/Relative.
+	"P3O[61:60],Relative response,Plain,Fast,Spring,Ramp;",
 	"P3-;",	
 	"P3o3,Disk LED overlay,Yes,No;",
 	// Disk drive sound: taps on the WOZ flux drives (step/track-0/IO +
 	// motor); boot default On (2x) via the one-shot write in status_in.
 	"P3o12,Disk drive sound,Off,On (2x),On (4x);",
+	"P3oI,Hard disk sound,Off,On;",
 	"P3-;",
 	"P4,Virtual keyboard;",
 	"P4-;",
@@ -303,7 +308,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 		status[119:80],                                          // 85:84 Beeper volume; rest free
 		status[79:65],                                          // bits 65-79 free
 		status[64],                                              // bit 64 free
-		status[63:57],                                          // bits 57-63 free
+		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57-59,62-63 free
 		status[56:55],                                          // bits 55-56 free
 		palette_toggle?mode_req:status[54:52],              // bits 52-54 = Video Mode (P2o[54:52]); hotkey cycle mux
 		status[51:49],                                          // bits 49-51 free (48/49 = savestate F6/F5 action bits)
@@ -375,7 +380,11 @@ wire [15:0] core_joya = virtual_keyboard_active ? 16'h0000 : joya;
 // the OSK is up so its button presses don't double-trigger joy-to-key.
 wire [15:0] core_joyd = virtual_keyboard_active ? 16'h0000 : {joystick_0[15:8], joyd};
 
-joystick_input joystick_input
+// Gamepad response mode: status[39] switches Absolute/Relative, status[61:60]
+// picks the relative response (Relative, Fast, Spring, Ramp).
+wire [1:0] joy_sub  = status[61:60];
+wire [2:0] joy_mode = status[39] ? (3'd1 + {1'b0, joy_sub}) : 3'd0;
+joystick_input_ext joystick_input
 (
 	.clk(clk_sys),
 	.reset(RESET | status[0] | buttons[1] | virtual_keyboard_reset | soft_reset),
@@ -386,17 +395,30 @@ joystick_input joystick_input
 	.paddle_as_x(status[17]),
 	.paddle_as_y(status[18]),
 	.x_center(status[38:36]),
-	.relative_mode(status[39]),
+	.mode(joy_mode),
 	.joy_an(joya),
 	.joy(joyd)
 );
 
 wire [9:0] core_audio_l, core_audio_r;
 wire [9:0] floppy_audio_l, floppy_audio_r;
+
+// HDV seek voice contribution. Declared here so the mixer below can use it;
+// the instance lives with the other hdd_* signals further down.
+wire signed [15:0] hdv_sample;
+wire               hdv_sample_tick;  // 48 kHz tick
+wire [15:0]        hdv_sector;       // = sd_lba[1][15:0], from hdd.vhd
+localparam integer HDV_GAIN_SHIFT = 4;   // preset Q peak ~1550 -> ~97 of 1023
+// Signed, width-exact slice ahead of the shift; a narrower one would wrap.
+wire signed [13:0] hdv_voice = $signed(hdv_sample[13:0]) >>> HDV_GAIN_SHIFT;
 wire [10:0] audio_l_sum = {1'b0, core_audio_l} + {1'b0, floppy_audio_l};
 wire [10:0] audio_r_sum = {1'b0, core_audio_r} + {1'b0, floppy_audio_r};
-wire [9:0] audio_l = audio_l_sum[10] ? 10'h3FF : audio_l_sum[9:0];
-wire [9:0] audio_r = audio_r_sum[10] ? 10'h3FF : audio_r_sum[9:0];
+// $signed() on the concat is required: unsigned operands would wrap a
+// negative voice to 1023. Both ends are clamped.
+wire signed [14:0] audio_l_mix = $signed({2'b00, audio_l_sum}) + hdv_voice;
+wire [9:0] audio_l = audio_l_mix < 0 ? 10'd0 : (audio_l_mix > 1023 ? 10'h3FF : audio_l_mix[9:0]);
+wire signed [14:0] audio_r_mix = $signed({2'b00, audio_r_sum}) + hdv_voice;
+wire [9:0] audio_r = audio_r_mix < 0 ? 10'd0 : (audio_r_mix > 1023 ? 10'h3FF : audio_r_mix[9:0]);
 
 assign AUDIO_L = {1'b0, audio_l, 5'd0};
 assign AUDIO_R = {1'b0, audio_r, 5'd0};
@@ -551,6 +573,7 @@ apple2_top apple2_top
 	.use_composite(use_composite),
 	.comp_preset(comp_preset),
 	.comp_hue_adj(5'd0),
+	.HSHIFT(4'd0),   // debug shift disabled, only use for testing
 	.comp_bright_st(2'd0),
 	.comp_sat_st(2'd0),
 	.comp_contrast_st(2'd0),
@@ -871,6 +894,21 @@ savestate_ddr #(.BASE_ADDR(29'h07C00000)) ddr_ss (
 reg  hdd_mounted = 0;
 wire hdd_read;
 wire hdd_write;
+
+hdv_seek_sound hdv_seek_sound_i
+(
+	.clk(clk_sys),
+	.reset(RESET | status[0] | buttons[1] | virtual_keyboard_reset | soft_reset),
+	.enable(status[50]),
+	.cmd_valid(hdd_read | hdd_write),
+	.cmd_sector(hdv_sector),
+	.mounted(hdd_mounted),
+	.sample(hdv_sample),
+	.sample_tick(hdv_sample_tick)
+);
+
+// routed via a wire: Quartus 17 is happier than with a nested part-select
+assign hdv_sector = sd_lba[1][15:0];
 reg  hdd_protect;
 reg  cpu_wait_hdd = 0;
 
