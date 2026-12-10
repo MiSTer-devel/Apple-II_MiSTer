@@ -38,6 +38,7 @@ set_global_assignment -name VERILOG_FILE rtl/woz/disk_ii_rom.v
 set_global_assignment -name VHDL_FILE rtl/dpram.vhd
 set_global_assignment -name VERILOG_FILE rtl/keyboard.v
 set_global_assignment -name VERILOG_FILE rtl/osk/joy_to_key.v
+set_global_assignment -name VERILOG_FILE rtl/osk/joy_to_key_ext.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/joystick_input.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/joystick_input_ext.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/osk/virtual_keyboard_controller.sv
