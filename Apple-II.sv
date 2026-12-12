@@ -129,7 +129,9 @@ parameter CONF_STR = {
 	"P4o89,Keypad visibility,100%,75%,50%,25%;",
 	"P4-;",
 	"P4oB,Joystick to keys,Off,On;",
-	"P4F3,A2K,Load Joy Map;",
+	"P4O[59:57],Dpad keys,Cursor,IJKL,IJMK,QAOP,A/Z Left+Right,Custom Map;",
+	"P4O[67:65],Fire keys,None,Space/Ret/ESC,U/O,1-5/Ret,Custom Map;",
+	"P4F3,A2K,Load Custom Map;",
 	"P4-;",
 	"P5,Save States;",
 	"P5-;",
@@ -306,9 +308,9 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 	// Bit 45 ("Savestates to SDCard") and bits [34:33] (Disk drive sound) are live user toggles
 	.status_in({status[127:120],                                        // top block: all NTSC knobs retired; bits free (core inputs hardwired 0)
 		status[119:80],                                          // 85:84 Beeper volume; rest free
-		status[79:65],                                          // bits 65-79 free
+		status[79:65],                                          // 67:65 = Joy2Key Fire keys (P4O[67:65])
 		status[64],                                              // bit 64 free
-		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57-59,62-63 free
+		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57:59 = Joy2Key Dpad keys (P4O[59:57]); 62-63 free
 		status[56:55],                                          // bits 55-56 free
 		palette_toggle?mode_req:status[54:52],              // bits 52-54 = Video Mode (P2o[54:52]); hotkey cycle mux
 		status[51:49],                                          // bits 49-51 free (48/49 = savestate F6/F5 action bits)
@@ -601,6 +603,9 @@ apple2_top apple2_top
 	// expected to type with the keyboard instead, so the joystick must not inject
 	// keystrokes at the same time. The raw joystick (gameport) is unaffected.
 	.JOY_TO_KEY_EN(status[43] && !virtual_keyboard_enabled),
+	// Joy2Key preset selectors: Dpad -> map bytes 0-3, Fire -> bytes 4-15.
+	.JOY_TO_KEY_DPAD(status[59:57]),
+	.JOY_TO_KEY_FIRE(status[67:65]),
 	
 	// WOZ SD block interface: hps_io channel 0 -> drive 1, channel 2 ->
 	// drive 2 (channel 1 stays the HDD).  hps_io's streaming protocol is
