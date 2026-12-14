@@ -73,6 +73,7 @@ dd if=diskimage.2mg of=diskimage.hdv bs=64 skip=1
 * Put disk files into the `/games/Apple-II/` folder.
 * Copy Palettes under the  `/games/Apple-II/Palettes` folder.
 * Copy key mappings under the  `/games/Apple-II/Joy2key` folder.
+* Joy2Key (gamepad buttons -> keystrokes) can be configured in "Virtual keyboard" OSD page
 
 On the "Apple ][" boot screen open the OSD with F12 and choose a disk. 
 It will boot the disk automatically. 

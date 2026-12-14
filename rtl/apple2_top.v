@@ -83,6 +83,8 @@ module apple2_top (
     joy,
     joy_an,
     JOY_TO_KEY_EN,
+    JOY_TO_KEY_DPAD,
+    JOY_TO_KEY_FIRE,
     // WOZ SD block interface (one hps_io channel per drive)
     SD_LBA0,
     SD_RD0,
@@ -220,6 +222,10 @@ module apple2_top (
     input  [15:0] joy;
     input  [15:0] joy_an;
     input         JOY_TO_KEY_EN;
+    // Joy2Key OSD preset selectors (see rtl/osk/joy_to_key_ext.sv).
+    // dpad -> table bytes 0-3, fire -> table bytes 4-15.
+    input  [2:0]    JOY_TO_KEY_DPAD;
+    input  [2:0]    JOY_TO_KEY_FIRE;
 
     // WOZ disk control: SD block interface, one hps_io channel per drive
     output [31:0] SD_LBA0;
@@ -660,10 +666,12 @@ module apple2_top (
     // controls it at runtime.
     wire        joy_key_press;
     wire [6:0]  joy_key_code;
-    joy_to_key joy_to_key(
+    joy_to_key_ext joy_to_key(
         .clk(CLK_14M),
         .reset(reset_cold),
         .enable(JOY_TO_KEY_EN),
+        .dpad_sel(JOY_TO_KEY_DPAD),
+        .fire_sel(JOY_TO_KEY_FIRE),
         .joy(joy),
         // Select is bus bit 7; `joy` is already zeroed by the wrapper while
         // the OSK is up, so shift is naturally 0 then (Select = OSK opacity).
