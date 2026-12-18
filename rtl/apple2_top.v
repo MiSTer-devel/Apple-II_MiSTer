@@ -145,8 +145,9 @@ module apple2_top (
     mouse_button,
     mouse_4_inslot,
     mouse_5_inslot,
-    mb_4_inslot,
-    mb_5_inslot,
+    sndcard_4_mode,
+    sndcard_5_mode,
+    sndcard_vol,
     saturn_5_inslot,
     softcard_4_inslot
 );
@@ -287,8 +288,8 @@ module apple2_top (
     output [7:0]  HDD_RAM_DO;
     input         HDD_RAM_WE;
 
-    output [9:0]  AUDIO_L;
-    output [9:0]  AUDIO_R;
+    output signed [15:0] AUDIO_L;
+    output signed [15:0] AUDIO_R;
     // Beeper attenuation ladder (OSD "Beeper volume", Apple-II.sv status[85:84]):
     // 0 = x1
     // 1 = x1/2,
@@ -312,8 +313,9 @@ module apple2_top (
     // slot status
     input         mouse_4_inslot;
     input         mouse_5_inslot;
-    input         mb_4_inslot;
-    input         mb_5_inslot;
+    input  [1:0]  sndcard_4_mode;
+    input  [1:0]  sndcard_5_mode;
+    input  [1:0]  sndcard_vol;
     input         saturn_5_inslot;
     input         softcard_4_inslot; // Microsoft Z80 Softcard (slot 4)
 
@@ -330,20 +332,20 @@ module apple2_top (
     wire [7:0]    PD;
     wire [7:0]    DISK_DO;
     wire [7:0]    HDD_DO;
-    wire [7:0]    PSG_4_DO;
-    wire [7:0]    PSG_5_DO;
+    wire [7:0]    phasor_4_do;
+    wire [7:0]    phasor_5_do;
     wire [7:0]    MOUSE_4_DO;
     wire [7:0]    MOUSE_5_DO;
     wire [7:0]    CLOCK_DO;
     wire [7:0]    SSC_DO;
+    wire [7:0]    video_dl;
+    wire          cpu_phi0_end;
     wire          SSC_ROM_EN;
     wire          cpu_we;
-    wire          psg_4_irq_n;
-    wire          psg_4_nmi_n;
-    wire          psg_4_oe;
-    wire          psg_5_irq_n;
-    wire          psg_5_nmi_n;
-    wire          psg_5_oe;
+    wire          phasor_4_irq;
+    wire          phasor_4_oe;
+    wire          phasor_5_irq;
+    wire          phasor_5_oe;
     wire          mouse_4_irq_n;
     wire          mouse_5_irq_n;
     wire          MOUSE_4_OE;
@@ -403,11 +405,10 @@ module apple2_top (
     reg  [1:0]    zsel_guard = 2'd0;
     wire [7:0]    z80_DI;
 
-    wire [9:0]    psg_4_audio_l;
-    wire [9:0]    psg_4_audio_r;
-    wire [9:0]    psg_5_audio_l;
-    wire [9:0]    psg_5_audio_r;
-    wire [9:0]    audio;
+    wire signed [15:0] phasor_4_audio_l;
+    wire signed [15:0] phasor_4_audio_r;
+    wire signed [15:0] phasor_5_audio_l;
+    wire signed [15:0] phasor_5_audio_r;
     wire [63:0]   core_ss_rdata;
 
     // box-average the $C030 speaker bit at 14.318 MHz into
@@ -507,14 +508,15 @@ module apple2_top (
     assign ram_addr = (reset_cold == 1'b0) ? a_ram : 18'h03F4;		// 1012; $3F4
     assign ram_di = (reset_cold == 1'b0) ? D : 8'b00000000;
 
-    assign PD = (psg_4_oe == 1'b1) ? PSG_4_DO :
-                (psg_5_oe == 1'b1) ? PSG_5_DO :
+    assign PD = (phasor_4_oe == 1'b1) ? phasor_4_do :
+                (phasor_5_oe == 1'b1) ? phasor_5_do :
                 (MOUSE_4_OE == 1'b1) ? MOUSE_4_DO :
                 (MOUSE_5_OE == 1'b1) ? MOUSE_5_DO :
                 (CLOCK_OE == 1'b1) ? CLOCK_DO :
                 (IO_SELECT[7] == 1'b1 | DEVICE_SELECT[7] == 1'b1) ? HDD_DO :
                 (IO_SELECT[2] == 1'b1 | DEVICE_SELECT[2] == 1'b1 | SSC_ROM_EN == 1'b1) ? SSC_DO :
-                DISK_DO;
+                (IO_SELECT[6] == 1'b1 | DEVICE_SELECT[6] == 1'b1) ? DISK_DO :
+                video_dl;
 
     // 60 Hz IRQ (level_2/level_2b pattern): one short pulse per VBL
     // rising edge, in the 14 MHz domain.  DEAD as of 2026-09-10:
@@ -557,8 +559,8 @@ module apple2_top (
         .aux(ram_aux),
         .PD(PD),
         .CPU_WE(cpu_we),
-        .IRQ_n(psg_4_irq_n & psg_5_irq_n & ssc_irq_n & mouse_4_irq_n & mouse_5_irq_n),  // 60Hz pulse REMOVED (2026-09-10, hardware-verified): the VBL-locked pulse corrupted the video (part of screen missing). Was "... & ~irq_60hz_pulse".
-        .NMI_n(psg_4_nmi_n & psg_5_nmi_n),
+        .IRQ_n(~phasor_4_irq & ~phasor_5_irq & ssc_irq_n & mouse_4_irq_n & mouse_5_irq_n),
+        .NMI_n(1'b1),
         .ram_we(we_ram),
         .VIDEO(VIDEO),
         .COLOR_LINE(COLOR_LINE),
@@ -603,7 +605,9 @@ module apple2_top (
         .Z80_A(z80_addr_x),
         .Z80_DO(z80_DO),
         .Z80_WE(z80_mem_we),
-        .CPU_DI(z80_DI)
+        .CPU_DI(z80_DI),
+        .VIDEO_DL_OUT(video_dl),
+        .CPU_PHI0_END(cpu_phi0_end)
     );
 
     assign ss_rdata = (ss_addr == 10'd8) ?
@@ -799,65 +803,167 @@ module apple2_top (
     assign HDD_WRITE  = 1'b0;
 `endif
 
+    wire snd_cold_rst = reset_cold | soft_reset;
+    reg  q3_d;
+    initial q3_d = 1'b0;
+    always @(posedge CLK_14M) begin
+        if (machine_ce)
+            q3_d <= CLK_2M;
+    end
+
+    wire snd_ph0_en    = machine_ce & ~cpu_stall & cpu_phi0_end;
+    wire snd_q3_en     = machine_ce & ~cpu_stall & (~q3_d & CLK_2M);
+    wire z80_bus_valid = ~z80_mreq_n & z80_rfsh_n;
+    wire snd_bus_qual  = ~zsel | z80_bus_valid;
+    wire snd_bus_ce    = snd_ph0_en & (zsel ? z80_bus_valid : ~CPU_WAIT);
+
 `ifdef SIM_FAST
-    // SIM_FAST / DEBUG_NO_CARDS: no Mockingboard in slot 4
-    assign PSG_4_DO      = 8'b0;
-    assign psg_4_oe      = 1'b0;
-    assign psg_4_irq_n   = 1'b1;
-    assign psg_4_nmi_n   = 1'b1;
-    assign psg_4_audio_l = 10'b0;
-    assign psg_4_audio_r = 10'b0;
+    wire _sim_fast_snd_unused = &{1'b0, sndcard_4_mode, sndcard_5_mode, sndcard_vol, snd_q3_en, snd_bus_qual, snd_bus_ce};
+    assign phasor_4_do      = 8'b0;
+    assign phasor_4_oe      = 1'b0;
+    assign phasor_4_irq     = 1'b0;
+    assign phasor_4_audio_l = 16'sd0;
+    assign phasor_4_audio_r = 16'sd0;
+    assign phasor_5_do      = 8'b0;
+    assign phasor_5_oe      = 1'b0;
+    assign phasor_5_irq     = 1'b0;
+    assign phasor_5_audio_l = 16'sd0;
+    assign phasor_5_audio_r = 16'sd0;
 `else
-    MOCKINGBOARD mb_4(
-        .CLK_14M(CLK_14M),
-        .PHASE_ZERO(PHASE_ZERO),
-        .PHASE_ZERO_R(PHASE_ZERO_R),
-        .PHASE_ZERO_F(PHASE_ZERO_F),
-        .I_RESET_L(~reset),
-        .I_ENA_H(mb_4_inslot),
+    wire slot4_speech_capable = (sndcard_4_mode == 2'd1) || (sndcard_4_mode == 2'd2);
+    wire slot5_speech_capable = (sndcard_5_mode == 2'd1) || (sndcard_5_mode == 2'd2);
+    wire speech_en            = slot4_speech_capable || slot5_speech_capable;
+    wire speech_on_slot5      = !slot4_speech_capable && slot5_speech_capable;
 
-        .I_ADDR(ADDR[7:0]),
-        .I_DATA(D),
-        .O_DATA(PSG_4_DO),
-        .I_RW_L(~cpu_we),
-        .I_IOSEL_L(~IO_SELECT[4] | ~mb_4_inslot),
-        .OE(psg_4_oe),
+    reg [1:0] prev_snd4_mode;
+    reg [1:0] prev_snd5_mode;
+    reg       prev_sp_slot5;
+    initial begin
+        prev_snd4_mode = 2'd0;
+        prev_snd5_mode = 2'd0;
+        prev_sp_slot5  = 1'b0;
+    end
+    always @(posedge CLK_14M) begin
+        prev_snd4_mode <= sndcard_4_mode;
+        prev_snd5_mode <= sndcard_5_mode;
+        prev_sp_slot5  <= speech_on_slot5;
+    end
 
-        .O_IRQ_L(psg_4_irq_n),
-        .O_NMI_L(psg_4_nmi_n),
-        .O_AUDIO_L(psg_4_audio_l),
-        .O_AUDIO_R(psg_4_audio_r)
+    wire snd4_mode_rst = (sndcard_4_mode != prev_snd4_mode);
+    wire snd5_mode_rst = (sndcard_5_mode != prev_snd5_mode);
+    wire speech_rebind = (speech_on_slot5 != prev_sp_slot5) |
+                         (speech_on_slot5 ? snd5_mode_rst : snd4_mode_rst);
+
+    wire               s4_ssi1_wr_sel, s4_ssi2_wr_sel, s4_sc01_wr_sel;
+    wire        [2:0]  s4_ssi_reg_addr;
+    wire        [7:0]  s4_ssi_din, s4_sc01_din;
+    wire               s5_ssi1_wr_sel, s5_ssi2_wr_sel, s5_sc01_wr_sel;
+    wire        [2:0]  s5_ssi_reg_addr;
+    wire        [7:0]  s5_ssi_din, s5_sc01_din;
+
+    wire               sp_ssi1_d7, sp_ssi2_d7;
+    wire               sp_ssi1_ar_n, sp_ssi2_ar_n, sp_sc01_ar;
+    wire               sp_ssi1_native_used, sp_ssi2_native_used;
+    wire signed [15:0] sp_ssi1_audio, sp_ssi2_audio;
+
+    wire s4_sp_own = slot4_speech_capable;
+    wire s5_sp_own = speech_on_slot5;
+
+    phasor_speech shared_speech(
+        .clk              (CLK_14M),
+        .reset            (reset),
+        .cold_reset       (snd_cold_rst | ~speech_en | speech_rebind),
+        .ph0_en           (snd_ph0_en),
+        .bus_ce           (snd_bus_ce),
+        .ssi1_wr_sel      (speech_on_slot5 ? s5_ssi1_wr_sel  : s4_ssi1_wr_sel),
+        .ssi2_wr_sel      (speech_on_slot5 ? s5_ssi2_wr_sel  : s4_ssi2_wr_sel),
+        .reg_addr         (speech_on_slot5 ? s5_ssi_reg_addr : s4_ssi_reg_addr),
+        .din              (speech_on_slot5 ? s5_ssi_din      : s4_ssi_din),
+        .sc01_wr_sel      (speech_on_slot5 ? s5_sc01_wr_sel  : s4_sc01_wr_sel),
+        .sc01_din         (speech_on_slot5 ? s5_sc01_din     : s4_sc01_din),
+        .ssi1_d7          (sp_ssi1_d7),
+        .ssi2_d7          (sp_ssi2_d7),
+        .ssi1_ar_n        (sp_ssi1_ar_n),
+        .ssi2_ar_n        (sp_ssi2_ar_n),
+        .sc01_ar          (sp_sc01_ar),
+        .ssi1_native_used (sp_ssi1_native_used),
+        .ssi2_native_used (sp_ssi2_native_used),
+        .ssi1_audio       (sp_ssi1_audio),
+        .ssi2_audio       (sp_ssi2_audio)
     );
-`endif
 
-`ifdef SIM_FAST
-    // SIM_FAST / DEBUG_NO_CARDS: no Mockingboard in slot 5
-    assign PSG_5_DO      = 8'b0;
-    assign psg_5_oe      = 1'b0;
-    assign psg_5_irq_n   = 1'b1;
-    assign psg_5_nmi_n   = 1'b1;
-    assign psg_5_audio_l = 10'b0;
-    assign psg_5_audio_r = 10'b0;
-`else
-    MOCKINGBOARD mb_5(
-        .CLK_14M(CLK_14M),
-        .PHASE_ZERO(PHASE_ZERO),
-        .PHASE_ZERO_R(PHASE_ZERO_R),
-        .PHASE_ZERO_F(PHASE_ZERO_F),
-        .I_RESET_L(~reset),
-        .I_ENA_H(mb_5_inslot),
+    phasor_card phasor_4(
+        .clk              (CLK_14M),
+        .reset            (reset),
+        .cold_reset       (snd_cold_rst | snd4_mode_rst),
+        .ph0_en           (snd_ph0_en),
+        .q3_en            (snd_q3_en),
+        .bus_ce           (snd_bus_ce),
+        .card_mode        (sndcard_4_mode),
+        .vol_sel          (sndcard_vol),
+        .io_sel           (IO_SELECT[4] & snd_bus_qual),
+        .dev_sel          (DEVICE_SELECT[4] & snd_bus_qual),
+        .we               (cpu_we),
+        .addr             (ADDR[7:0]),
+        .din              (D),
+        .float_bus        (video_dl),
+        .dout             (phasor_4_do),
+        .dout_oe          (phasor_4_oe),
+        .irq              (phasor_4_irq),
+        .audio_l          (phasor_4_audio_l),
+        .audio_r          (phasor_4_audio_r),
+        .ssi1_wr_sel      (s4_ssi1_wr_sel),
+        .ssi2_wr_sel      (s4_ssi2_wr_sel),
+        .ssi_reg_addr     (s4_ssi_reg_addr),
+        .ssi_din          (s4_ssi_din),
+        .sc01_wr_sel      (s4_sc01_wr_sel),
+        .sc01_din         (s4_sc01_din),
+        .ssi1_d7          (s4_sp_own ? sp_ssi1_d7          : 1'b0),
+        .ssi2_d7          (s4_sp_own ? sp_ssi2_d7          : 1'b0),
+        .ssi1_ar_n        (s4_sp_own ? sp_ssi1_ar_n        : 1'b1),
+        .ssi2_ar_n        (s4_sp_own ? sp_ssi2_ar_n        : 1'b1),
+        .sc01_ar          (s4_sp_own ? sp_sc01_ar          : 1'b1),
+        .ssi1_native_used (s4_sp_own ? sp_ssi1_native_used : 1'b0),
+        .ssi2_native_used (s4_sp_own ? sp_ssi2_native_used : 1'b0),
+        .ssi1_audio       (s4_sp_own ? sp_ssi1_audio       : 16'sd0),
+        .ssi2_audio       (s4_sp_own ? sp_ssi2_audio       : 16'sd0)
+    );
 
-        .I_ADDR(ADDR[7:0]),
-        .I_DATA(D),
-        .O_DATA(PSG_5_DO),
-        .I_RW_L(~cpu_we),
-        .I_IOSEL_L(~IO_SELECT[5] | ~mb_5_inslot),
-        .OE(psg_5_oe),
-
-        .O_IRQ_L(psg_5_irq_n),
-        .O_NMI_L(psg_5_nmi_n),
-        .O_AUDIO_L(psg_5_audio_l),
-        .O_AUDIO_R(psg_5_audio_r)
+    phasor_card phasor_5(
+        .clk              (CLK_14M),
+        .reset            (reset),
+        .cold_reset       (snd_cold_rst | snd5_mode_rst),
+        .ph0_en           (snd_ph0_en),
+        .q3_en            (snd_q3_en),
+        .bus_ce           (snd_bus_ce),
+        .card_mode        (sndcard_5_mode),
+        .vol_sel          (sndcard_vol),
+        .io_sel           (IO_SELECT[5] & snd_bus_qual),
+        .dev_sel          (DEVICE_SELECT[5] & snd_bus_qual),
+        .we               (cpu_we),
+        .addr             (ADDR[7:0]),
+        .din              (D),
+        .float_bus        (video_dl),
+        .dout             (phasor_5_do),
+        .dout_oe          (phasor_5_oe),
+        .irq              (phasor_5_irq),
+        .audio_l          (phasor_5_audio_l),
+        .audio_r          (phasor_5_audio_r),
+        .ssi1_wr_sel      (s5_ssi1_wr_sel),
+        .ssi2_wr_sel      (s5_ssi2_wr_sel),
+        .ssi_reg_addr     (s5_ssi_reg_addr),
+        .ssi_din          (s5_ssi_din),
+        .sc01_wr_sel      (s5_sc01_wr_sel),
+        .sc01_din         (s5_sc01_din),
+        .ssi1_d7          (s5_sp_own ? sp_ssi1_d7          : 1'b0),
+        .ssi2_d7          (s5_sp_own ? sp_ssi2_d7          : 1'b0),
+        .ssi1_ar_n        (s5_sp_own ? sp_ssi1_ar_n        : 1'b1),
+        .ssi2_ar_n        (s5_sp_own ? sp_ssi2_ar_n        : 1'b1),
+        .sc01_ar          (s5_sp_own ? sp_sc01_ar          : 1'b1),
+        .ssi1_native_used (s5_sp_own ? sp_ssi1_native_used : 1'b0),
+        .ssi2_native_used (s5_sp_own ? sp_ssi2_native_used : 1'b0),
+        .ssi1_audio       (s5_sp_own ? sp_ssi1_audio       : 16'sd0),
+        .ssi2_audio       (s5_sp_own ? sp_ssi2_audio       : 16'sd0)
     );
 `endif
 
@@ -977,7 +1083,9 @@ module apple2_top (
     // The stock driver probes slots 3,1,2,4-7 then internal, so with the
     // default C3ROM=0 it finds the NSC at $C1xx. The module itself restricts
     // to offsets $00-$07.
-    wire nsc_slot_sel = IO_SELECT[6] | IO_SELECT[5] | IO_SELECT[4] |
+    wire nsc_slot_sel = IO_SELECT[6] |
+                        (IO_SELECT[5] & (sndcard_5_mode == 2'd0)) |
+                        (IO_SELECT[4] & (sndcard_4_mode == 2'd0)) |
                         IO_SELECT[3] | IO_SELECT[2] | IO_SELECT[1] |
                         IO_STROBE;
 
@@ -1135,18 +1243,33 @@ module apple2_top (
     // VERILOG_MACRO - see debug_compile.bat): debug-build stub set; no
     // effect on release builds.
 
-    // spk_avg is an unsigned duty average (0..512)
-    // Applied after the savestate tap, so state contents are gain-independent.
+    // spk_avg is an unsigned duty average (0..512), AC-coupled (~20 Hz) into
+    // signed 16-bit PCM so an idle high speaker bit retains full card headroom.
     wire [9:0] spk_att = (SPK_GAIN == 2'd3) ? 10'd0
                        : (SPK_GAIN == 2'd2) ? {2'b00, spk_avg[9:2]}
                        : (SPK_GAIN == 2'd1) ? {1'b0,  spk_avg[9:1]}
                        : spk_avg;
-    assign audio = spk_att;
-    // 3x 10-bit sum needs 11 bits (765+765+512=2042); saturate instead of
-    // truncating. Single-MB usage is bit-identical to the old wrap.
-    wire [10:0] audio_sum_l = psg_4_audio_l + psg_5_audio_l + audio;
-    wire [10:0] audio_sum_r = psg_4_audio_r + psg_5_audio_r + audio;
-    assign AUDIO_L = audio_sum_l[10] ? 10'h3FF : audio_sum_l[9:0];
-    assign AUDIO_R = audio_sum_r[10] ? 10'h3FF : audio_sum_r[9:0];
+    reg signed [24:0] spk_dc;
+    initial spk_dc = 25'sd0;
+    wire signed [24:0] spk_target = $signed({2'b00, spk_att, 13'd0});
+    always @(posedge CLK_14M) begin
+        if (snd_cold_rst)
+            spk_dc <= 25'sd0;
+        else if (snd_ph0_en)
+            spk_dc <= spk_dc + ((spk_target - spk_dc) >>> 13);
+    end
+    wire signed [24:0] spk_ac_diff = spk_target - spk_dc;
+    wire signed [16:0] spk_ac      = spk_ac_diff[24:8];
+
+    wire signed [17:0] audio_sum_l = $signed({{2{phasor_4_audio_l[15]}}, phasor_4_audio_l}) +
+                                     $signed({{2{phasor_5_audio_l[15]}}, phasor_5_audio_l}) +
+                                     $signed({spk_ac[16], spk_ac});
+    wire signed [17:0] audio_sum_r = $signed({{2{phasor_4_audio_r[15]}}, phasor_4_audio_r}) +
+                                     $signed({{2{phasor_5_audio_r[15]}}, phasor_5_audio_r}) +
+                                     $signed({spk_ac[16], spk_ac});
+    assign AUDIO_L = (audio_sum_l > 18'sd32767)  ? 16'sh7FFF :
+                     (audio_sum_l < -18'sd32768) ? 16'sh8000 : audio_sum_l[15:0];
+    assign AUDIO_R = (audio_sum_r > 18'sd32767)  ? 16'sh7FFF :
+                     (audio_sum_r < -18'sd32768) ? 16'sh8000 : audio_sum_r[15:0];
 
 endmodule

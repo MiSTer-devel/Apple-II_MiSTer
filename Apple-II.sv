@@ -80,6 +80,7 @@ parameter CONF_STR = {
 	"P2-;",
 	"P2O78,Stereo mix,none,25%,50%,100%;",
 	"P2O[85:84],Beeper volume,Full,1/2,1/4,Off;",
+	"P2O[87:86],Card volume,100%,75%,50%,25%;",
 	"P2-;",
 	"P2OJK,Display,Color,B&W,Green,Amber;",
 	// Video Mode (P2o[54:52]): consolidated 8-mode video option replacing
@@ -107,8 +108,8 @@ parameter CONF_STR = {
 	"P2-;",
 	"P3,Hardware;",
 	"P3-;",	
-	"P3OST,Slot 4,Mocking board,Mouse,Z80 Softcard,Empty;",
-	"P3OUV,Slot 5,Mouse,Mocking board,256K Saturn,Empty;",
+	"P3O[70:68],Slot 4,Phasor,Mockingboard,Echo+,Mouse,Z80 Softcard,Empty;",
+	"P3O[73:71],Slot 5,Mouse,Phasor,Mockingboard,Echo+,256K Saturn,Empty;",
 	"P3-;",
 	"P3O6,Analog X/Y,Normal,Swapped;",
 	"P3OHI,Paddle as analog,No,X,Y;",
@@ -205,12 +206,21 @@ wire mouse_strobe = (old_stb != ps2_mouse[24]);
 reg  old_stb = 0;
 always @(posedge clk_sys) old_stb <= ps2_mouse[24];
 
-wire mouse_4_inslot = status[29:28] == 2'b01;
-wire mouse_5_inslot = status[31:30] == 2'b00;
-wire mb_4_inslot = status[29:28] == 2'b00;
-wire mb_5_inslot = status[31:30] == 2'b01;
-wire saturn_5_inslot = status[31:30] == 2'b10;
-wire softcard_4_inslot = status[29:28] == 2'b10;	
+wire [2:0] slot4_sel = status[70:68];
+wire [2:0] slot5_sel = status[73:71];
+
+wire [1:0] sndcard_4_mode = (slot4_sel == 3'd0) ? 2'd1 :
+                            (slot4_sel == 3'd1) ? 2'd2 :
+                            (slot4_sel == 3'd2) ? 2'd3 : 2'd0;
+wire mouse_4_inslot       = (slot4_sel == 3'd3);
+wire softcard_4_inslot    = (slot4_sel == 3'd4);
+
+wire mouse_5_inslot       = (slot5_sel == 3'd0);
+wire [1:0] sndcard_5_mode = (slot5_sel == 3'd1) ? 2'd1 :
+                            (slot5_sel == 3'd2) ? 2'd2 :
+                            (slot5_sel == 3'd3) ? 2'd3 : 2'd0;
+wire saturn_5_inslot      = (slot5_sel == 3'd4);
+wire [1:0] sndcard_vol    = status[87:86];
 
 
 wire [31:0] sd_lba[3];
@@ -307,8 +317,8 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 	.status(status),
 	// Bit 45 ("Savestates to SDCard") and bits [34:33] (Disk drive sound) are live user toggles
 	.status_in({status[127:120],                                        // top block: all NTSC knobs retired; bits free (core inputs hardwired 0)
-		status[119:80],                                          // 85:84 Beeper volume; rest free
-		status[79:65],                                          // 67:65 = Joy2Key Fire keys (P4O[67:65])
+		status[119:80],                                          // 87:86 Card volume; 85:84 Beeper volume; rest free
+		status[79:65],                                          // 73:71 Slot 5; 70:68 Slot 4; 67:65 = Joy2Key Fire keys (P4O[67:65])
 		status[64],                                              // bit 64 free
 		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57:59 = Joy2Key Dpad keys (P4O[59:57]); 62-63 free
 		status[56:55],                                          // bits 55-56 free
@@ -402,29 +412,56 @@ joystick_input_ext joystick_input
 	.joy(joyd)
 );
 
-wire [9:0] core_audio_l, core_audio_r;
-wire [9:0] floppy_audio_l, floppy_audio_r;
+wire signed [15:0] core_audio_l, core_audio_r;
+wire        [9:0]  floppy_audio_l, floppy_audio_r;
 
-// HDV seek voice contribution. Declared here so the mixer below can use it;
-// the instance lives with the other hdd_* signals further down.
 wire signed [15:0] hdv_sample;
 wire               hdv_sample_tick;  // 48 kHz tick
 wire [15:0]        hdv_sector;       // = sd_lba[1][15:0], from hdd.vhd
-localparam integer HDV_GAIN_SHIFT = 4;   // preset Q peak ~1550 -> ~97 of 1023
-// Signed, width-exact slice ahead of the shift; a narrower one would wrap.
-wire signed [13:0] hdv_voice = $signed(hdv_sample[13:0]) >>> HDV_GAIN_SHIFT;
-wire [10:0] audio_l_sum = {1'b0, core_audio_l} + {1'b0, floppy_audio_l};
-wire [10:0] audio_r_sum = {1'b0, core_audio_r} + {1'b0, floppy_audio_r};
-// $signed() on the concat is required: unsigned operands would wrap a
-// negative voice to 1023. Both ends are clamped.
-wire signed [14:0] audio_l_mix = $signed({2'b00, audio_l_sum}) + hdv_voice;
-wire [9:0] audio_l = audio_l_mix < 0 ? 10'd0 : (audio_l_mix > 1023 ? 10'h3FF : audio_l_mix[9:0]);
-wire signed [14:0] audio_r_mix = $signed({2'b00, audio_r_sum}) + hdv_voice;
-wire [9:0] audio_r = audio_r_mix < 0 ? 10'd0 : (audio_r_mix > 1023 ? 10'h3FF : audio_r_mix[9:0]);
+wire signed [16:0] hdv_voice16 = $signed({{2{hdv_sample[13]}}, hdv_sample[13:0], 1'b0});
 
-assign AUDIO_L = {1'b0, audio_l, 5'd0};
-assign AUDIO_R = {1'b0, audio_r, 5'd0};
-assign AUDIO_S = 0;
+reg  [3:0]         flp_dc_div;
+reg  signed [24:0] flp_dc_l;
+reg  signed [24:0] flp_dc_r;
+initial begin
+	flp_dc_div = 4'd0;
+	flp_dc_l   = 25'sd0;
+	flp_dc_r   = 25'sd0;
+end
+wire signed [24:0] flp_tgt_l  = $signed({2'b00, floppy_audio_l, 13'd0});
+wire signed [24:0] flp_tgt_r  = $signed({2'b00, floppy_audio_r, 13'd0});
+
+always @(posedge clk_sys) begin
+	if (RESET | status[0]) begin
+		flp_dc_div <= 4'd0;
+		flp_dc_l   <= 25'sd0;
+		flp_dc_r   <= 25'sd0;
+	end else if (flp_dc_div == 4'd13) begin
+		flp_dc_div <= 4'd0;
+		flp_dc_l   <= flp_dc_l + ((flp_tgt_l - flp_dc_l) >>> 13);
+		flp_dc_r   <= flp_dc_r + ((flp_tgt_r - flp_dc_r) >>> 13);
+	end else begin
+		flp_dc_div <= flp_dc_div + 4'd1;
+	end
+end
+
+wire signed [24:0] flp_diff_l = flp_tgt_l - flp_dc_l;
+wire signed [24:0] flp_diff_r = flp_tgt_r - flp_dc_r;
+wire signed [16:0] flp_ac_l   = flp_diff_l[24:8];
+wire signed [16:0] flp_ac_r   = flp_diff_r[24:8];
+
+wire signed [18:0] audio_l_mix = $signed({{3{core_audio_l[15]}}, core_audio_l}) +
+                                 $signed({{2{flp_ac_l[16]}}, flp_ac_l}) +
+                                 $signed({{2{hdv_voice16[16]}}, hdv_voice16});
+wire signed [18:0] audio_r_mix = $signed({{3{core_audio_r[15]}}, core_audio_r}) +
+                                 $signed({{2{flp_ac_r[16]}}, flp_ac_r}) +
+                                 $signed({{2{hdv_voice16[16]}}, hdv_voice16});
+
+assign AUDIO_L   = (audio_l_mix > 19'sd32767)  ? 16'h7FFF :
+                   (audio_l_mix < -19'sd32768) ? 16'h8000 : audio_l_mix[15:0];
+assign AUDIO_R   = (audio_r_mix > 19'sd32767)  ? 16'h7FFF :
+                   (audio_r_mix < -19'sd32768) ? 16'h8000 : audio_r_mix[15:0];
+assign AUDIO_S   = 1'b1;
 assign AUDIO_MIX = status[8:7];
 
 reg ce_pix;
@@ -685,8 +722,9 @@ apple2_top apple2_top
 
 	.mouse_4_inslot(mouse_4_inslot),
 	.mouse_5_inslot(mouse_5_inslot),
-	.mb_4_inslot(mb_4_inslot),
-	.mb_5_inslot(mb_5_inslot),
+	.sndcard_4_mode(sndcard_4_mode),
+	.sndcard_5_mode(sndcard_5_mode),
+	.sndcard_vol(sndcard_vol),
 	.saturn_5_inslot(saturn_5_inslot),
 	.softcard_4_inslot(softcard_4_inslot)
 );
