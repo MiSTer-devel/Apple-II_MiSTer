@@ -32,7 +32,7 @@ itself a port from DE2: http://www1.cs.columbia.edu/~sedwards/apple2fpga/
 * Super Serial Card in slot 2
 * 64K base + 64K auxilary RAM with 80 column and double hi-res support (256KB total with Saturn 128K)
 * Saturn 128k RAM expansion in slot 5 (get the utility disks from here: http://apple2online.com/?page_id=3447 , under "Saturn RAMSoft")
-* Mockingboard model A (two AY-3-8913 chips for six audio channels) in slot 4
+* Applied Engineering Phasor (12-voice stereo), Mockingboard, and Echo+ sound cards in slots 4 and 5 (dual R6522 VIAs, four AY-3-8913 PSGs, dual SSI-263AP speech sockets at `$Cn40`/`$Cn20` with `$Cn60` dual-write broadcast, and Votrax SC-01A speech compatibility)
 
 ## Keyboard shortcuts
 
@@ -51,8 +51,8 @@ itself a port from DE2: http://www1.cs.columbia.edu/~sedwards/apple2fpga/
 * Slot 1 - free 
 * Slot 2 - Super Serial Card
 * Slot 3 - 80 col + 64K RAM expansion (//e)
-* Slot 4 - Mockinboard model A (six audio channels)
-* Slot 5 - Saturn 128kb RAM expansion (total of 256kb)
+* Slot 4 - Phasor (12-voice) / Mockingboard / Echo+ sound card, Mouse Card, or Microsoft Z80 Softcard
+* Slot 5 - Mouse Card, Phasor (12-voice) / Mockingboard / Echo+ sound card, or Saturn 128KB RAM expansion (256KB total)
 * Slot 6 - Disk Drive controller
 * Slot 7 - Hard Disk Drive controller
 

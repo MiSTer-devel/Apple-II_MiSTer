@@ -74,7 +74,9 @@ module apple2(
     Z80_A,
     Z80_DO,
     Z80_WE,
-    CPU_DI
+    CPU_DI,
+    VIDEO_DL_OUT,
+    CPU_PHI0_END
 );
     input         CLK_14M;		// 14.31818 MHz master clock
     output        CLK_2M;
@@ -148,6 +150,8 @@ module apple2(
     input  [7:0]  Z80_DO;
     input         Z80_WE;
     output [7:0]  CPU_DI;          // data to the CPU (D_IN)
+    output [7:0]  VIDEO_DL_OUT;    // video latch / floating bus byte
+    output        CPU_PHI0_END;    // PHI0 falling-edge CPU commit tick
 
     // Clocks
     wire          CLK_7M;
@@ -692,6 +696,8 @@ module apple2(
     //CPU_EN <= PHASE_ZERO_F; -- not sure why this isn't working??
     wire CPU_EN_RAW = (PHASE_ZERO_D == 1'b1 & PHASE_ZERO == 1'b0) ? 1'b1 : 1'b0;
     assign CPU_EN = machine_ce && CPU_EN_RAW;
+    assign CPU_PHI0_END = CPU_EN_RAW;
+    assign VIDEO_DL_OUT = VIDEO_DL;
     assign cpu_frozen = STALL && !CPU_EN_RAW;
 
     always @(posedge CLK_14M)
