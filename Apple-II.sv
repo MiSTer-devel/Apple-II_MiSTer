@@ -80,7 +80,7 @@ parameter CONF_STR = {
 	"P2-;",
 	"P2O78,Stereo mix,none,25%,50%,100%;",
 	"P2O[85:84],Beeper volume,Full,1/2,1/4,Off;",
-	"P2O[87:86],Card volume,100%,75%,50%,25%;",
+	"h1P2O[87:86],Card volume,100%,75%,50%,25%;",
 	"P2-;",
 	"P2OJK,Display,Color,B&W,Green,Amber;",
 	// Video Mode (P2o[54:52]): consolidated 8-mode video option replacing
@@ -108,8 +108,9 @@ parameter CONF_STR = {
 	"P2-;",
 	"P3,Hardware;",
 	"P3-;",	
-	"P3O[70:68],Slot 4,Phasor,Mockingboard,Echo+,Mouse,Z80 Softcard,Empty;",
-	"P3O[73:71],Slot 5,Mouse,Phasor,Mockingboard,Echo+,256K Saturn,Empty;",
+	"P3OST,Slot 4,Sound Card,Mouse,Z80 Softcard,Empty;",
+	"P3OUV,Slot 5,Mouse,Sound Card,256K Saturn,Empty;",
+	"h1P3O[69:68],Card mode,Phasor,Mockingboard,Echo+;",
 	"P3-;",
 	"P3O6,Analog X/Y,Normal,Swapped;",
 	"P3OHI,Paddle as analog,No,X,Y;",
@@ -206,21 +207,50 @@ wire mouse_strobe = (old_stb != ps2_mouse[24]);
 reg  old_stb = 0;
 always @(posedge clk_sys) old_stb <= ps2_mouse[24];
 
-wire [2:0] slot4_sel = status[70:68];
-wire [2:0] slot5_sel = status[73:71];
+wire [1:0] slot4_sel = status[29:28];
+wire [1:0] slot5_sel = status[31:30];
 
-wire [1:0] sndcard_4_mode = (slot4_sel == 3'd0) ? 2'd1 :
-                            (slot4_sel == 3'd1) ? 2'd2 :
-                            (slot4_sel == 3'd2) ? 2'd3 : 2'd0;
-wire mouse_4_inslot       = (slot4_sel == 3'd3);
-wire softcard_4_inslot    = (slot4_sel == 3'd4);
+wire       s4_is_snd    = (slot4_sel == 2'b00);
+wire       s5_is_snd    = (slot5_sel == 2'b01);
+wire       snd_present  = s4_is_snd | s5_is_snd;
+wire       sndcard_slot5 = ~s4_is_snd & s5_is_snd;
+wire [1:0] sndcard_mode = !snd_present            ? 2'd0 :
+                          (status[69:68] == 2'd1) ? 2'd2 :
+                          (status[69:68] == 2'd2) ? 2'd3 : 2'd1;
+wire [1:0] sndcard_vol  = status[87:86];
 
-wire mouse_5_inslot       = (slot5_sel == 3'd0);
-wire [1:0] sndcard_5_mode = (slot5_sel == 3'd1) ? 2'd1 :
-                            (slot5_sel == 3'd2) ? 2'd2 :
-                            (slot5_sel == 3'd3) ? 2'd3 : 2'd0;
-wire saturn_5_inslot      = (slot5_sel == 3'd4);
-wire [1:0] sndcard_vol    = status[87:86];
+wire mouse_4_inslot    = (slot4_sel == 2'b01);
+wire softcard_4_inslot = (slot4_sel == 2'b10);
+wire mouse_5_inslot    = (slot5_sel == 2'b00);
+wire saturn_5_inslot   = (slot5_sel == 2'b10);
+
+reg       prev_osd;
+reg [1:0] prev_s4;
+reg [1:0] prev_s5;
+reg       vacate_s4;
+reg       vacate_s5;
+initial begin
+	prev_osd  = 1'b0;
+	prev_s4   = 2'b00;
+	prev_s5   = 2'b00;
+	vacate_s4 = 1'b0;
+	vacate_s5 = 1'b0;
+end
+
+always @(posedge clk_sys) begin
+	vacate_s4 <= 1'b0;
+	vacate_s5 <= 1'b0;
+	prev_osd  <= OSD_STATUS;
+	prev_s4   <= slot4_sel;
+	prev_s5   <= slot5_sel;
+
+	if (OSD_STATUS && prev_osd) begin
+		if ((prev_s5 != 2'b01) && (slot5_sel == 2'b01) && (slot4_sel == 2'b00))
+			vacate_s4 <= 1'b1;
+		else if ((prev_s4 != 2'b00) && (slot4_sel == 2'b00) && (slot5_sel == 2'b01))
+			vacate_s5 <= 1'b1;
+	end
+end
 
 
 wire [31:0] sd_lba[3];
@@ -318,7 +348,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 	// Bit 45 ("Savestates to SDCard") and bits [34:33] (Disk drive sound) are live user toggles
 	.status_in({status[127:120],                                        // top block: all NTSC knobs retired; bits free (core inputs hardwired 0)
 		status[119:80],                                          // 87:86 Card volume; 85:84 Beeper volume; rest free
-		status[79:65],                                          // 73:71 Slot 5; 70:68 Slot 4; 67:65 = Joy2Key Fire keys (P4O[67:65])
+		status[79:65],                                          // 69:68 Sound Card Mode; 67:65 = Joy2Key Fire keys (P4O[67:65])
 		status[64],                                              // bit 64 free
 		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57:59 = Joy2Key Dpad keys (P4O[59:57]); 62-63 free
 		status[56:55],                                          // bits 55-56 free
@@ -330,12 +360,14 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 		virtual_keyboard_transparency_cycle?virtual_keyboard_transparency_req:status[41:40],
 		status[39:35],
 		status[34:33],                                             // P3o12 Disk drive sound: HPS-held value (0 = Off on fresh boot)
-		status[32],status[31:28],                                  // P2o0 NTSC Vert. Comb Filter (permanent) state 0 = On (old handling, common to both modes)
+		status[32],                                                // P2o0 NTSC Vert. Comb Filter (permanent) state 0 = On (old handling, common to both modes)
+		vacate_s5 ? 2'b11 : status[31:30],                         // P3OUV Slot 5 (auto-vacated to Empty when Sound Card moves to Slot 4)
+		vacate_s4 ? 2'b11 : status[29:28],                         // P3OST Slot 4 (auto-vacated to Empty when Sound Card moves to Slot 5)
 		status[27:26],                                             // OQR Write Protect (drive 1 = bit 26, drive 2 = bit 27)
 		status[25:24],status[23:21],                               // bits 24-25 freed by Video Mode consolidation (passthrough)
 		video_toggle?screen_mode_req:status[20:19],status[18:0]}),
-	.status_set(video_toggle || palette_toggle || virtual_keyboard_transparency_cycle || virtual_keyboard_enabled_toggle),
-	.status_menumask({ss_menumask[15:1], (video_mode == 3'd7)}),  // bit0: "Custom palette" line shown only in Custom RGB mode
+	.status_set(video_toggle || palette_toggle || virtual_keyboard_transparency_cycle || virtual_keyboard_enabled_toggle || vacate_s4 || vacate_s5),
+	.status_menumask({ss_menumask[15:3], (s4_is_snd & s5_is_snd), snd_present, (video_mode == 3'd7)}),
 	.info_req(ss_info_req),
 	.info(ss_info),
 	.forced_scandoubler(forced_scandoubler),
@@ -722,8 +754,8 @@ apple2_top apple2_top
 
 	.mouse_4_inslot(mouse_4_inslot),
 	.mouse_5_inslot(mouse_5_inslot),
-	.sndcard_4_mode(sndcard_4_mode),
-	.sndcard_5_mode(sndcard_5_mode),
+	.sndcard_mode(sndcard_mode),
+	.sndcard_slot5(sndcard_slot5),
 	.sndcard_vol(sndcard_vol),
 	.saturn_5_inslot(saturn_5_inslot),
 	.softcard_4_inslot(softcard_4_inslot)
