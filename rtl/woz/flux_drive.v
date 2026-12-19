@@ -428,6 +428,143 @@ module flux_drive (
         end
     endtask
 
+    //=========================================================================
+    // Cross-track angular rescale (AppleWin GH#1022) - TIMING-CORRECT version.
+    //
+    // Reference: AppleWin https://github.com/AppleWin/applewin , source/Disk.cpp
+    // (Disk2InterfaceCard WOZ read path, the new-track latch handler ~line 374):
+    //     pFloppy->m_bitOffset = (currentBitPosition * pFloppy->m_bitCount)
+    //                            / currentBitTrackLength;   // Ref: WOZ-1.01
+    //     pFloppy->m_bitOffset += 7;  // Round-up for sensitive cross-track
+    //                                 // sync check (GH#1022)
+    //     if (pFloppy->m_bitOffset >= pFloppy->m_bitCount)
+    //         pFloppy->m_bitOffset = 0;
+    // Issue: https://github.com/AppleWin/applewin/issues/1022 (Balance of Power:
+    // a cross-track sync check that reads quarter tracks T00.00, 00.25, 00.75,
+    // ... 35.00 and depends on the angular position being preserved - and
+    // rounded UP - as the head steps between tracks of differing bit count).
+    // AppleWin is software so it does the exact integer division inline at seek
+    // time; in hardware the division must be precomputed (see below) so the
+    // result is available on the load-complete cycle.
+    //
+    // When the head steps to a new track while the spindle keeps rotating, the
+    // angular position must be preserved. Because each track has a slightly
+    // different bit_count, "same angle" means a proportionally-scaled bit index:
+    //     new_pos = (old_pos * new_len) / old_len + 7   (wrap to [0,new_len))
+    //
+    // The division (new_len / old_len) does NOT depend on bit_position, so it
+    // is precomputed as a fixed-point RATIO whenever TRACK_BIT_COUNT changes.
+    // That change happens at LOAD START (the woz controller's bit_count mux
+    // returns the pending track's count as soon as is_loading asserts), giving
+    // a full load window (many cycles) to run the 34-cycle iterative division
+    // before TRACK_LOAD_COMPLETE fires.
+    //
+    // At TRACK_LOAD_COMPLETE the rescale is applied with a SINGLE multiply:
+    //     bit_position <= (bit_position * ratio) >> 17 + 7
+    // so it lands atomically on the load-complete cycle (the same cycle the
+    // original wrap logic ran) - NOT mid-read. This is the fix for the
+    // 2026-12-03 regression where applying the rescale ~35 cycles late (after
+    // an in-place iterative division of the full position) desynced every read.
+    //
+    // ratio is 18-bit fixed-point with 17 fractional bits (value ~2^17 for a
+    // ratio ~1.0). Truncation error is < bit_position/2^17 < ~0.4 bit-cells
+    // (AppleWin's exact integer division has comparable truncation).
+    // All state is driven by THIS block only (single owner - see AGENTS.md
+    // "multi-driver trap"); the main block only READS xtrk_ratio_valid and
+    // xtrk_rescaled_pos.
+    //
+    // NOTE (2026-12-03): this is the cross-track-sync half of AppleWin's WOZ
+    // fidelity. The other mechanisms (weak-bit resync GH#1020, track-seam
+    // jitter GH#1125, T00S00 jitter GH#930 - see AGENTS.md "AppleWin WOZ
+    // fidelity") are NOT implemented here yet; Winnie-the-Pooh still fails its
+    // disk check with this in, so the next suspect is GH#1020/GH#1125 on its
+    // high-track weak-bit regions.
+    //=========================================================================
+    reg  [16:0] xtrk_ang_len;        // len of the track bit_position is currently on
+    reg  [17:0] xtrk_ratio;          // (new_len << 17) / old_len, 17 fractional bits
+    reg         xtrk_ratio_valid;    // ratio ready to apply on next load-complete
+    reg         xtrk_div_active;     // iterative ratio division in progress
+    reg  [5:0]  xtrk_cnt;            // division step 0..33
+    reg  [33:0] xtrk_dividend;       // new_len << 17 (34 bits)
+    reg  [33:0] xtrk_rem;            // running remainder
+    reg  [17:0] xtrk_q;              // quotient (ratio)
+
+    // Edge-detect TRACK_BIT_COUNT (the woz controller returns the pending
+    // track's count at load start, so this fires well before load-complete).
+    wire        xtrk_tbc_changed = (prev_track_bit_count != TRACK_BIT_COUNT) && (TRACK_BIT_COUNT > 0);
+    // Start the ratio division when the lengths differ and we have a valid old
+    // length. Same-length loads need no rescale (ratio would be 1.0).
+    wire        xtrk_div_trigger = xtrk_tbc_changed && motor_spinning
+                                 && (xtrk_ang_len > 17'd0)
+                                 && (xtrk_ang_len != TRACK_BIT_COUNT[16:0]);
+    // Iterative restoring division inputs (module scope: Verilog-2001 has no
+    // block-scope declarations). Index clamped so part-selects stay in range.
+    wire [5:0]  xtrk_bitidx   = (xtrk_cnt < 6'd34) ? (6'd33 - xtrk_cnt) : 6'd0;
+    wire [33:0] xtrk_divisor  = {17'd0, xtrk_ang_len};   // zero-extended old_len
+    wire [34:0] xtrk_rbase    = {xtrk_rem, xtrk_dividend[xtrk_bitidx]};
+    wire        xtrk_do_sub   = (xtrk_rbase >= {1'd0, xtrk_divisor});
+    wire [33:0] xtrk_rem_next = xtrk_do_sub ? (xtrk_rbase[33:0] - xtrk_divisor) : xtrk_rbase[33:0];
+    // Quotient bit index: 34-bit dividend / 17-bit divisor -> quotient bits
+    // produced at steps cnt=16..33, stored at xtrk_q[33-cnt] (17..0).
+    wire [5:0]  xtrk_qidx     = (xtrk_cnt >= 6'd16) ? (6'd33 - xtrk_cnt) : 6'd0;
+
+    // Apply-side multiply (combinational, used only on the load-complete cycle):
+    //   scaled  = bit_position * ratio   (ratio carries 17 fractional bits)
+    //   new_pos = scaled + 7, wrapped to [0, new_len)
+    wire [34:0] xtrk_prod        = {18'd0, bit_position} * xtrk_ratio;  // 17x18 -> 35 bits
+    wire [17:0] xtrk_scaled      = xtrk_prod[34:17];                    // >> 17
+    wire [18:0] xtrk_scaled7     = {1'b0, xtrk_scaled} + 19'd7;         // + round-up
+    wire [16:0] xtrk_rescaled_pos= (xtrk_scaled7 >= {2'd0, track_bit_count_17}) ? 17'd0 : xtrk_scaled7[16:0];
+
+    always @(posedge CLK_14M or posedge RESET) begin
+        if (RESET) begin
+            xtrk_ang_len       <= 17'd0;
+            xtrk_ratio         <= 18'd0;
+            xtrk_ratio_valid   <= 1'b0;
+            xtrk_div_active    <= 1'b0;
+            xtrk_cnt           <= 6'd0;
+            xtrk_dividend      <= 34'd0;
+            xtrk_rem           <= 34'd0;
+            xtrk_q             <= 18'd0;
+        end else begin
+            // THIS block is the single owner of every xtrk_* register
+            // (see AGENTS.md "multi-driver trap"). The main block only READS
+            // xtrk_ratio_valid / xtrk_rescaled_pos. Branches are mutually
+            // exclusive so no register is written by two branches.
+            if (TRACK_LOAD_COMPLETE && motor_spinning) begin
+                // New track is active: update the angular reference to the
+                // new length (it becomes old_len for the NEXT ratio division)
+                // and consume the pending ratio (one-shot per track change).
+                xtrk_ang_len       <= TRACK_BIT_COUNT[16:0];
+                xtrk_ratio_valid   <= 1'b0;
+            end else if (xtrk_div_trigger) begin
+                // Latch the ratio-division inputs (old_len = xtrk_ang_len,
+                // new_len = TRACK_BIT_COUNT). Runs during the load window.
+                xtrk_div_active    <= 1'b1;
+                xtrk_ratio_valid   <= 1'b0;
+                xtrk_cnt           <= 6'd0;
+                xtrk_dividend      <= {TRACK_BIT_COUNT[16:0], 17'd0};      // new_len << 17 (33 bits)
+                xtrk_rem           <= 34'd0;
+                xtrk_q             <= 18'd0;
+            end else if (xtrk_div_active) begin
+                if (xtrk_cnt < 6'd34) begin
+                    xtrk_rem <= xtrk_rem_next;
+                    if (xtrk_cnt >= 6'd16)
+                        xtrk_q[xtrk_qidx[4:0]] <= xtrk_do_sub;
+                    xtrk_cnt <= xtrk_cnt + 6'd1;
+                end else begin
+                    // Division complete: ratio = q (18-bit, 17 fractional bits).
+                    xtrk_ratio         <= xtrk_q;
+                    xtrk_ratio_valid   <= 1'b1;
+                    xtrk_div_active    <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // xtrk_rescaled_pos is a read-only combinational wire for the main block's
+    // load-complete apply (bit_position <= xtrk_rescaled_pos when ratio_valid).
+
     wire [15:0] raw_byte_index = {2'b00, effective_bit_position[16:3]};    // effective_bit_position / 8 (14-bit result zero-extended)
     wire [31:0] max_byte_index_full = (TRACK_BIT_COUNT - 32'd1) >> 3;
     wire [15:0] max_byte_index = (TRACK_BIT_COUNT > 0) ? max_byte_index_full[15:0] : 16'd0;
@@ -1340,8 +1477,19 @@ module flux_drive (
             // continuity, but FLUX tracks are rare and the common 5.25"
             // protection disks are all bitstream WOZ2.
             if (TRACK_LOAD_COMPLETE && motor_spinning) begin
-                if (track_bit_count_17 > 0 && bit_position >= track_bit_count_17) begin
-                    // Wrap via the same modulo as effective_bit_position
+                if (xtrk_ratio_valid) begin
+                    // Proportional angular rescale (AppleWin GH#1022), applied
+                    // atomically on THIS load-complete cycle (the same cycle the
+                    // original wrap logic ran), so the read starts from the
+                    // rescaled position - NOT mid-read. The ratio was
+                    // precomputed during the load window (xtrk_* FSM above).
+                    // xtrk_ratio_valid / xtrk_rescaled_pos are read-only here;
+                    // the FSM block consumes the flag and updates xtrk_ang_len.
+                    bit_position <= xtrk_rescaled_pos;
+                end else if (track_bit_count_17 > 0 && bit_position >= track_bit_count_17) begin
+                    // Fallback wrap (original behavior), used when no ratio is
+                    // ready (first track, same-length load, or a very fast load
+                    // that finished before the 34-cycle division completed).
                     bit_position <= effective_bit_position;
                 end
                 // else: keep bit_position as-is
