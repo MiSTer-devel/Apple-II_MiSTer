@@ -160,7 +160,7 @@ wire signed [9:0] axes_x_off10 =
 	{{2{axes[15]}}, axes[15:8]} + {{2{x_rel_offset[7]}}, x_rel_offset};
 wire signed [7:0] axes_x_rel =
 	axes_x_off10 >  10'sd127 ?  8'sd127 :
-	axes_x_off10 < -10'sd128 ? -8'sd128 : axes_x_off10[7:0];
+	axes_x_off10 < -10'sd128 ? -$signed(8'd128) : axes_x_off10[7:0];
 
 // Donor ladder, renamed.
 always @(*) begin
