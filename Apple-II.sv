@@ -447,6 +447,36 @@ joystick_input_ext joystick_input
 wire signed [15:0] core_audio_l, core_audio_r;
 wire        [9:0]  floppy_audio_l, floppy_audio_r;
 
+// HDV remount verify: when remounting, check first few bytes of ProDOS header
+// to check if a file of same size is a new HDV image. If the image is
+// identical (same disk inserted) then do nothing; otherwise reboot.
+wire [15:0] hdd_sector;      // emu's HDD_SECTOR (was wired straight to sd_lba[1])
+reg         fp_pending = 0;  // verify walk armed by a mount pulse
+reg         fp_walk    = 0;  // walk owns the channel: sd_lba[1] mux selects LBA 2
+reg         fp_valid   = 0;  // fp_saved belongs to the currently mounted image
+reg         fp_interv  = 0;  // a user/OS reset intervened between arming and compare
+reg  [31:0] fp_crc     = 32'hFFFF_FFFF;
+reg  [31:0] fp_saved   = 32'hFFFF_FFFF;
+reg         auto_reset = 0;  // OR'd into emu .reset_cold
+reg  [19:0] rst_hold   = 0;
+
+assign sd_lba[1] = fp_walk ? 32'd2 : {16'd0, hdd_sector};
+
+wire fp_byte = fp_walk & sd_ack[1] & sd_buff_wr;
+function [31:0] crc32_next;
+	input  [31:0] c;
+	input  [7:0]  d;
+	integer i;
+	reg [31:0] r;
+	begin
+		r = c ^ {24'd0, d};
+		for (i = 0; i < 8; i = i + 1)
+			r = r[0] ? (r >> 1) ^ 32'hEDB88320 : (r >> 1);
+		crc32_next = r;
+	end
+endfunction
+wire [31:0] fp_next = fp_byte ? crc32_next(fp_crc, sd_buff_dout) : fp_crc;
+
 wire signed [15:0] hdv_sample;
 wire               hdv_sample_tick;  // 48 kHz tick
 wire [15:0]        hdv_sector;       // = sd_lba[1][15:0], from hdd.vhd
@@ -625,7 +655,7 @@ apple2_top apple2_top
 	.machine_ce(machine_ce),
 	.cpu_frozen(cpu_frozen),
 
-	.reset_cold(RESET | status[0]),
+	.reset_cold(RESET | status[0] | auto_reset),
 	.reset_warm(buttons[1] | virtual_keyboard_reset),
 	.soft_reset(soft_reset),
 
@@ -716,7 +746,7 @@ apple2_top apple2_top
 	.D1_WP(status[26]),
 	.D2_WP(status[27]),
 
-	.HDD_SECTOR(sd_lba[1]),
+	.HDD_SECTOR(hdd_sector),
 	.HDD_READ(hdd_read),
 	.HDD_WRITE(hdd_write),
 	.HDD_MOUNTED(hdd_mounted),
@@ -996,10 +1026,16 @@ always @(posedge clk_sys) begin
 	old_ack <= sd_ack[1];
 	hdd_read_pending <= hdd_read_pending | hdd_read;
 	hdd_write_pending <= hdd_write_pending | hdd_write;
+	if (fp_byte) fp_crc <= fp_next;
 
 	if (img_mounted[1]) begin
 		hdd_mounted <= img_size != 0;
 		hdd_protect <= img_readonly;
+		if (img_size != 0) fp_pending <= 1'b1;
+		else begin
+			fp_pending <= 1'b0;
+			fp_valid   <= 1'b0;   // eject: nothing to compare until next mount
+		end
 	end
 
 	if(dd_reset) begin
@@ -1009,12 +1045,25 @@ always @(posedge clk_sys) begin
 		hdd_write_pending <= 0;
 		sd_rd[1] <= 0;
 		sd_wr[1] <= 0;
+		if (fp_pending | fp_walk) fp_interv <= 1'b1;
+		fp_walk    <= 1'b0;
+		fp_crc     <= 32'hFFFF_FFFF;
+		auto_reset <= 1'b0;
+		rst_hold   <= 20'd0;
 	end
 	else if(!state) begin
 		if (hdd_read_pending | hdd_write_pending) begin
 			state <= 1;
 			sd_rd[1] <= hdd_read_pending;
 			sd_wr[1] <= hdd_write_pending;
+			cpu_wait_hdd <= 1;
+		end
+		else if (fp_pending) begin
+			state        <= 1;
+			fp_pending   <= 1'b0;
+			fp_walk      <= 1'b1;
+			fp_crc       <= 32'hFFFF_FFFF;
+			sd_rd[1]     <= 1'b1;
 			cpu_wait_hdd <= 1;
 		end
 	end
@@ -1028,6 +1077,27 @@ always @(posedge clk_sys) begin
 		else if(old_ack & ~sd_ack[1]) begin
 			state <= 0;
 			cpu_wait_hdd <= 0;
+			if (fp_walk) begin
+				fp_walk <= 1'b0;
+				if (hdd_mounted) begin
+					if (fp_valid && fp_next != fp_saved && !fp_interv) auto_reset <= 1'b1;
+					fp_saved <= fp_next;
+					fp_valid <= 1'b1;
+				end
+				else fp_valid <= 1'b0;
+				fp_interv <= 1'b0;
+			end
+		end
+	end
+
+	// ~12 ms cold-reset hold so ProDOS re-enumerates and boots the new image.
+	// auto_reset must be driven ONLY in this always block: a second driver
+	// block is a Quartus Error 10028 (Verilator merges it silently).
+	if (!dd_reset && auto_reset) begin
+		rst_hold <= rst_hold + 20'd1;
+		if (&rst_hold) begin
+			auto_reset <= 1'b0;
+			rst_hold   <= 20'd0;
 		end
 	end
 end
