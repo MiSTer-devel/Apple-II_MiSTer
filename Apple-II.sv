@@ -111,6 +111,7 @@ parameter CONF_STR = {
 	"P3OST,Slot 4,Sound Card,Mouse,Z80 Softcard,Empty;",
 	"P3OUV,Slot 5,Mouse,Sound Card,256K Saturn,Empty;",
 	"h1P3O[69:68],Card mode,Phasor,Mockingboard,Echo+;",
+	"P3O[56:55],Mouse Speed,Full,1/2,1/4,1/8;",
 	"P3-;",
 	"P3O6,Analog X/Y,Normal,Swapped;",
 	"P3OHI,Paddle as analog,No,X,Y;",
@@ -204,8 +205,13 @@ wire [24:0] ps2_mouse;
 // The ps2_mouse changes on transition, but gyruco's mouse 
 // implementation is based on the mist mouse_strobe logic
 wire mouse_strobe = (old_stb != ps2_mouse[24]);
+// Mouse speed: choices as fractions of the x8 maximum (house Full/1/2/.. style),
+// descending, so the fresh default (00) = Full = x8 = the old-build feel;
+// SCALE = ~choice. Holding the otherwise-unused right button = 1/4 (x2 gear).
 reg  old_stb = 0;
 always @(posedge clk_sys) old_stb <= ps2_mouse[24];
+
+wire [1:0] mouse_scale = ps2_mouse[1] ? 2'b01 : ~status[56:55];
 
 wire [1:0] slot4_sel = status[29:28];
 wire [1:0] slot5_sel = status[31:30];
@@ -351,7 +357,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(3)) hps_io
 		status[79:65],                                          // 69:68 Sound Card Mode; 67:65 = Joy2Key Fire keys (P4O[67:65])
 		status[64],                                              // bit 64 free
 		status[63:57],                                          // 61:60 = Relative response (P3O[61:60]); 57:59 = Joy2Key Dpad keys (P4O[59:57]); 62-63 free
-		status[56:55],                                          // bits 55-56 free
+		status[56:55],                                          // 56:55 = Mouse Speed (P3O[56:55])
 		palette_toggle?mode_req:status[54:52],              // bits 52-54 = Video Mode (P2o[54:52]); hotkey cycle mux
 		status[51:49],                                          // bits 49-51 free (48/49 = savestate F6/F5 action bits)
 		status[48],                                              // bits 48/49 = savestate_ui osd_save/osd_restore (OSD F6/F5 actions)
@@ -783,6 +789,7 @@ apple2_top apple2_top
 	.mouse_y(virtual_keyboard_active ? 9'sd0 : {ps2_mouse[5],ps2_mouse[23:16]}),
 	.mouse_button(virtual_keyboard_active ? 1'b0 : ps2_mouse[0]),
 	.mouse_strobe(virtual_keyboard_active ? 1'b0 : mouse_strobe),
+	.mouse_scale(mouse_scale),
 
 	.mouse_4_inslot(mouse_4_inslot),
 	.mouse_5_inslot(mouse_5_inslot),

@@ -143,6 +143,7 @@ module apple2_top (
     mouse_x,
     mouse_y,
     mouse_button,
+    mouse_scale,
     mouse_4_inslot,
     mouse_5_inslot,
     sndcard_mode,
@@ -309,6 +310,20 @@ module apple2_top (
     input  [8:0]  mouse_x;
     input  [8:0]  mouse_y;
     input         mouse_button;
+    input  [1:0]  mouse_scale;   // applemouse SCALE: 00=x1, 01=x2, 10=x4, 11=x8
+
+    // One register stage before the card's SCALE input: it feeds the
+    // backlog adder in the CLK_14M domain, and a registered source keeps
+    // the wrapper-side mux out of that cluster's critical paths.
+    // Behaviorally invisible: SCALE is consumed only at mouse packet
+    // strobes (~10 ms apart), so a 1-cycle delay cannot change any motion.
+    reg [1:0] mouse_scale_r = 2'b00;
+    always @(posedge CLK_14M) begin
+        if (reset)
+            mouse_scale_r <= 2'b00;
+        else
+            mouse_scale_r <= mouse_scale;
+    end
 
     // slot status
     input         mouse_4_inslot;
@@ -917,7 +932,7 @@ module apple2_top (
         .STROBE(mouse_strobe),
         .X(mouse_x),
         .Y(mouse_y),
-        .SCALE(2'b00),
+        .SCALE(mouse_scale_r),
         .BUTTON(mouse_button)
     );
 `endif
@@ -945,7 +960,7 @@ module apple2_top (
         .STROBE(mouse_strobe),
         .X(mouse_x),
         .Y(mouse_y),
-        .SCALE(2'b00),
+        .SCALE(mouse_scale_r),
         .BUTTON(mouse_button)
     );
 `endif
