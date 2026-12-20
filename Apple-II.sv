@@ -459,6 +459,8 @@ reg  [31:0] fp_crc     = 32'hFFFF_FFFF;
 reg  [31:0] fp_saved   = 32'hFFFF_FFFF;
 reg         auto_reset = 0;  // OR'd into emu .reset_cold
 reg  [19:0] rst_hold   = 0;
+reg  [27:0] boot_cnt   = 0;  // saturating ~3 s guard so the boot-time preload
+                             // mount notification does not reset the machine
 
 assign sd_lba[1] = fp_walk ? 32'd2 : {16'd0, hdd_sector};
 
@@ -1031,10 +1033,19 @@ always @(posedge clk_sys) begin
 	if (img_mounted[1]) begin
 		hdd_mounted <= img_size != 0;
 		hdd_protect <= img_readonly;
-		if (img_size != 0) fp_pending <= 1'b1;
+		if (img_size != 0) begin
+			fp_pending <= 1'b1;   // seed/verify walk (runs after the reboot below)
+			// Mount into an EMPTY slot outside the boot window: reboot directly,
+			// no fingerprint comparison needed (nothing to compare against) and
+			// no dependence on the SD walk succeeding on a never-used channel.
+			if (!hdd_mounted && &boot_cnt) auto_reset <= 1'b1;
+		end
 		else begin
 			fp_pending <= 1'b0;
 			fp_valid   <= 1'b0;   // eject: nothing to compare until next mount
+			// Ejecting a MOUNTED HDV leaves ProDOS on a dead volume -> reboot
+			// into the no-HDV state (no walk possible: the channel is gone).
+			if (hdd_mounted && &boot_cnt) auto_reset <= 1'b1;
 		end
 	end
 
@@ -1093,6 +1104,9 @@ always @(posedge clk_sys) begin
 	// ~12 ms cold-reset hold so ProDOS re-enumerates and boots the new image.
 	// auto_reset must be driven ONLY in this always block: a second driver
 	// block is a Quartus Error 10028 (Verilator merges it silently).
+	if (dd_reset) boot_cnt <= 28'd0;
+	else if (~&boot_cnt) boot_cnt <= boot_cnt + 28'd1;
+
 	if (!dd_reset && auto_reset) begin
 		rst_hold <= rst_hold + 20'd1;
 		if (&rst_hold) begin
