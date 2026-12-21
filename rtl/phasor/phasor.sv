@@ -1,94 +1,9 @@
-/* verilator lint_off DECLFILENAME */
 /* verilator lint_off PINCONNECTEMPTY */
 // Applied Engineering Phasor 12-Voice Stereo Sound Card (Phasor / Mockingboard / Echo+)
 // Reference: Applied Engineering Phasor manual & PH1/PH2 PAL/GAL equations;
 // Sweet Micro Systems Mockingboard Sound II & Sound/Speech I schematics.
 
-module phasor_speech (
-    input  wire               clk,
-    input  wire               reset,
-    input  wire               cold_reset,
-    input  wire               ph0_en,
-    input  wire               bus_ce,
-    input  wire               ssi1_wr_sel,
-    input  wire               ssi2_wr_sel,
-    input  wire        [2:0]  reg_addr,
-    input  wire        [7:0]  din,
-    input  wire               sc01_wr_sel,
-    input  wire        [7:0]  sc01_din,
-    output wire               ssi1_d7,
-    output wire               ssi2_d7,
-    output wire               ssi1_ar_n,
-    output wire               ssi2_ar_n,
-    output wire               sc01_ar,
-    output wire               ssi1_native_used,
-    output wire               ssi2_native_used,
-    output wire signed [15:0] ssi1_audio,
-    output wire signed [15:0] ssi2_audio
-);
-
-    wire [8:0] ssi1_rom_addr;
-    wire [7:0] ssi1_rom_data;
-    wire [8:0] ssi2_rom_addr;
-    wire [7:0] ssi2_rom_data;
-
-    ssi263_rom ssi_rom_inst (
-        .clk    (clk),
-        .addr_a (ssi1_rom_addr),
-        .data_a (ssi1_rom_data),
-        .addr_b (ssi2_rom_addr),
-        .data_b (ssi2_rom_data)
-    );
-
-    ssi263 #(
-        .SSI263_AP   (1'b1),
-        .ENABLE_SC01 (1'b0)
-    ) ssi263_1 (
-        .clk         (clk),
-        .reset       (reset),
-        .cold_reset  (cold_reset),
-        .ph0_en      (ph0_en),
-        .bus_ce      (bus_ce),
-        .wr_sel      (ssi1_wr_sel),
-        .reg_addr    (reg_addr),
-        .din         (din),
-        .sc01_wr_sel (1'b0),
-        .sc01_din    (8'h00),
-        .rom_addr    (ssi1_rom_addr),
-        .rom_data    (ssi1_rom_data),
-        .d7          (ssi1_d7),
-        .ar_n        (ssi1_ar_n),
-        .sc01_ar     (),
-        .native_used (ssi1_native_used),
-        .audio_out   (ssi1_audio)
-    );
-
-    ssi263 #(
-        .SSI263_AP   (1'b1),
-        .ENABLE_SC01 (1'b1)
-    ) ssi263_2 (
-        .clk         (clk),
-        .reset       (reset),
-        .cold_reset  (cold_reset),
-        .ph0_en      (ph0_en),
-        .bus_ce      (bus_ce),
-        .wr_sel      (ssi2_wr_sel),
-        .reg_addr    (reg_addr),
-        .din         (din),
-        .sc01_wr_sel (sc01_wr_sel),
-        .sc01_din    (sc01_din),
-        .rom_addr    (ssi2_rom_addr),
-        .rom_data    (ssi2_rom_data),
-        .d7          (ssi2_d7),
-        .ar_n        (ssi2_ar_n),
-        .sc01_ar     (sc01_ar),
-        .native_used (ssi2_native_used),
-        .audio_out   (ssi2_audio)
-    );
-
-endmodule
-
-module phasor_card (
+module phasor (
     input  wire               clk,
     input  wire               reset,
     input  wire               cold_reset,
@@ -107,23 +22,7 @@ module phasor_card (
     output reg                dout_oe,
     output wire               irq,
     output wire signed [15:0] audio_l,
-    output wire signed [15:0] audio_r,
-
-    output wire               ssi1_wr_sel,
-    output wire               ssi2_wr_sel,
-    output wire        [2:0]  ssi_reg_addr,
-    output wire        [7:0]  ssi_din,
-    output wire               sc01_wr_sel,
-    output wire        [7:0]  sc01_din,
-    input  wire               ssi1_d7,
-    input  wire               ssi2_d7,
-    input  wire               ssi1_ar_n,
-    input  wire               ssi2_ar_n,
-    input  wire               sc01_ar,
-    input  wire               ssi1_native_used,
-    input  wire               ssi2_native_used,
-    input  wire signed [15:0] ssi1_audio,
-    input  wire signed [15:0] ssi2_audio
+    output wire signed [15:0] audio_r
 );
 
     localparam [2:0] MODE_MB     = 3'b000;
@@ -179,31 +78,97 @@ module phasor_card (
         end
     end
 
-    // Speech socket decode ($Cn40 Primary, $Cn20 Secondary, $Cn60 Both) &
+    // Dual SSI-263AP speech sockets ($Cn40 Primary, $Cn20 Secondary, $Cn60 Both) &
     // Votrax SC-01A decode on VIA1 ORB ($Cn00, PCR[7:4]=$B -> VIA1.CB1)
-    wire [7:0] via1_ddrb;
-    wire [7:0] via1_pcr;
+    wire [7:0]         via1_ddrb;
+    wire [7:0]         via1_pcr;
 
-    assign ssi1_wr_sel  = card_en && io_sel && we && (eff_mode != MODE_ECHO) && addr[6];
-    assign ssi2_wr_sel  = card_en && io_sel && we && (eff_mode != MODE_ECHO) && addr[5];
-    assign ssi_reg_addr = addr[2:0];
-    assign ssi_din      = din;
+    wire               ssi1_wr_sel = card_en && io_sel && we && (eff_mode != MODE_ECHO) && addr[6];
+    wire               ssi2_wr_sel = card_en && io_sel && we && (eff_mode != MODE_ECHO) && addr[5];
+    wire               ssi_rd_sel  = card_en && io_sel && !we &&
+                                     (eff_mode == MODE_PHASOR) &&
+                                     !addr[7] && !addr[4] && (addr[6] || addr[5]);
 
-    wire   ssi_rd_sel   = card_en && io_sel && !we &&
-                          (eff_mode == MODE_PHASOR) &&
-                          !addr[7] && !addr[4] && (addr[6] || addr[5]);
+    wire               sc01_wr_sel = card_en && io_sel && we &&
+                                     (eff_mode == MODE_MB) &&
+                                     !addr[7] && !addr[6] && !addr[5] && (addr[3:0] == 4'h0) &&
+                                     (via1_pcr[7:4] == 4'hB);
+    wire [7:0]         sc01_din    = (din & via1_ddrb) | (~via1_ddrb);
 
-    assign sc01_wr_sel  = card_en && io_sel && we &&
-                          (eff_mode == MODE_MB) &&
-                          !addr[7] && !addr[6] && !addr[5] && (addr[3:0] == 4'h0) &&
-                          (via1_pcr[7:4] == 4'hB);
-    assign sc01_din     = (din & via1_ddrb) | (~via1_ddrb);
+    wire [8:0]         ssi1_rom_addr;
+    wire [7:0]         ssi1_rom_data;
+    wire [8:0]         ssi2_rom_addr;
+    wire [7:0]         ssi2_rom_data;
 
-    wire   ssi_rd_d7      = (addr[6] & ssi1_d7) | (addr[5] & ssi2_d7);
-    wire   via1_ca1       = (eff_mode == MODE_MB) ? ssi2_ar_n : 1'b1;
-    wire   via1_cb1       = (eff_mode == MODE_MB) ? sc01_ar   : 1'b1;
-    wire   via2_ca1       = (eff_mode == MODE_MB) ? ssi1_ar_n : 1'b1;
-    wire   ssi_direct_irq = (eff_mode == MODE_PHASOR) && ((~ssi1_ar_n) | (~ssi2_ar_n));
+    wire               ssi1_d7;
+    wire               ssi2_d7;
+    wire               ssi_rd_d7      = (addr[6] & ssi1_d7) | (addr[5] & ssi2_d7);
+    wire               ssi1_ar_n;
+    wire               ssi2_ar_n;
+    wire               sc01_ar;
+    wire               ssi1_native_used;
+    wire               ssi2_native_used;
+    wire signed [15:0] ssi1_audio;
+    wire signed [15:0] ssi2_audio;
+
+    wire               via1_ca1       = (eff_mode == MODE_MB) ? ssi2_ar_n : 1'b1;
+    wire               via1_cb1       = (eff_mode == MODE_MB) ? sc01_ar   : 1'b1;
+    wire               via2_ca1       = (eff_mode == MODE_MB) ? ssi1_ar_n : 1'b1;
+    wire               ssi_direct_irq = (eff_mode == MODE_PHASOR) && ((~ssi1_ar_n) | (~ssi2_ar_n));
+
+    ssi263_rom ssi_rom_inst (
+        .clk    (clk),
+        .addr_a (ssi1_rom_addr),
+        .data_a (ssi1_rom_data),
+        .addr_b (ssi2_rom_addr),
+        .data_b (ssi2_rom_data)
+    );
+
+    ssi263 #(
+        .SSI263_AP   (1'b1),
+        .ENABLE_SC01 (1'b0)
+    ) ssi263_1 (
+        .clk         (clk),
+        .reset       (reset),
+        .cold_reset  (cold_reset | ~card_en),
+        .ph0_en      (ph0_en),
+        .bus_ce      (bus_ce),
+        .wr_sel      (ssi1_wr_sel),
+        .reg_addr    (addr[2:0]),
+        .din         (din),
+        .sc01_wr_sel (1'b0),
+        .sc01_din    (8'h00),
+        .rom_addr    (ssi1_rom_addr),
+        .rom_data    (ssi1_rom_data),
+        .d7          (ssi1_d7),
+        .ar_n        (ssi1_ar_n),
+        .sc01_ar     (),
+        .native_used (ssi1_native_used),
+        .audio_out   (ssi1_audio)
+    );
+
+    ssi263 #(
+        .SSI263_AP   (1'b1),
+        .ENABLE_SC01 (1'b1)
+    ) ssi263_2 (
+        .clk         (clk),
+        .reset       (reset),
+        .cold_reset  (cold_reset | ~card_en),
+        .ph0_en      (ph0_en),
+        .bus_ce      (bus_ce),
+        .wr_sel      (ssi2_wr_sel),
+        .reg_addr    (addr[2:0]),
+        .din         (din),
+        .sc01_wr_sel (sc01_wr_sel),
+        .sc01_din    (sc01_din),
+        .rom_addr    (ssi2_rom_addr),
+        .rom_data    (ssi2_rom_data),
+        .d7          (ssi2_d7),
+        .ar_n        (ssi2_ar_n),
+        .sc01_ar     (sc01_ar),
+        .native_used (ssi2_native_used),
+        .audio_out   (ssi2_audio)
+    );
 
     // 2x Rockwell R6522 VIAs
     wire [7:0] via1_dout;
@@ -543,106 +508,4 @@ module phasor_card (
                         ac_diff_l[7:0], ac_diff_r[7:0]};
 
 endmodule
-
-module phasor (
-    input  wire               clk,
-    input  wire               reset,
-    input  wire               cold_reset,
-    input  wire               ph0_en,
-    input  wire               q3_en,
-    input  wire               bus_ce,
-    input  wire        [1:0]  card_mode,
-    input  wire        [1:0]  vol_sel,
-    input  wire               io_sel,
-    input  wire               dev_sel,
-    input  wire               we,
-    input  wire        [7:0]  addr,
-    input  wire        [7:0]  din,
-    input  wire        [7:0]  float_bus,
-    output wire        [7:0]  dout,
-    output wire               dout_oe,
-    output wire               irq,
-    output wire signed [15:0] audio_l,
-    output wire signed [15:0] audio_r
-);
-
-    wire               card_en = (card_mode != 2'd0);
-    wire               ssi1_wr_sel;
-    wire               ssi2_wr_sel;
-    wire        [2:0]  ssi_reg_addr;
-    wire        [7:0]  ssi_din;
-    wire               sc01_wr_sel;
-    wire        [7:0]  sc01_din;
-    wire               ssi1_d7;
-    wire               ssi2_d7;
-    wire               ssi1_ar_n;
-    wire               ssi2_ar_n;
-    wire               sc01_ar;
-    wire               ssi1_native_used;
-    wire               ssi2_native_used;
-    wire signed [15:0] ssi1_audio;
-    wire signed [15:0] ssi2_audio;
-
-    phasor_speech speech_inst (
-        .clk              (clk),
-        .reset            (reset),
-        .cold_reset       (cold_reset | ~card_en),
-        .ph0_en           (ph0_en),
-        .bus_ce           (bus_ce),
-        .ssi1_wr_sel      (ssi1_wr_sel),
-        .ssi2_wr_sel      (ssi2_wr_sel),
-        .reg_addr         (ssi_reg_addr),
-        .din              (ssi_din),
-        .sc01_wr_sel      (sc01_wr_sel),
-        .sc01_din         (sc01_din),
-        .ssi1_d7          (ssi1_d7),
-        .ssi2_d7          (ssi2_d7),
-        .ssi1_ar_n        (ssi1_ar_n),
-        .ssi2_ar_n        (ssi2_ar_n),
-        .sc01_ar          (sc01_ar),
-        .ssi1_native_used (ssi1_native_used),
-        .ssi2_native_used (ssi2_native_used),
-        .ssi1_audio       (ssi1_audio),
-        .ssi2_audio       (ssi2_audio)
-    );
-
-    phasor_card card_inst (
-        .clk              (clk),
-        .reset            (reset),
-        .cold_reset       (cold_reset),
-        .ph0_en           (ph0_en),
-        .q3_en            (q3_en),
-        .bus_ce           (bus_ce),
-        .card_mode        (card_mode),
-        .vol_sel          (vol_sel),
-        .io_sel           (io_sel),
-        .dev_sel          (dev_sel),
-        .we               (we),
-        .addr             (addr),
-        .din              (din),
-        .float_bus        (float_bus),
-        .dout             (dout),
-        .dout_oe          (dout_oe),
-        .irq              (irq),
-        .audio_l          (audio_l),
-        .audio_r          (audio_r),
-        .ssi1_wr_sel      (ssi1_wr_sel),
-        .ssi2_wr_sel      (ssi2_wr_sel),
-        .ssi_reg_addr     (ssi_reg_addr),
-        .ssi_din          (ssi_din),
-        .sc01_wr_sel      (sc01_wr_sel),
-        .sc01_din         (sc01_din),
-        .ssi1_d7          (ssi1_d7),
-        .ssi2_d7          (ssi2_d7),
-        .ssi1_ar_n        (ssi1_ar_n),
-        .ssi2_ar_n        (ssi2_ar_n),
-        .sc01_ar          (sc01_ar),
-        .ssi1_native_used (ssi1_native_used),
-        .ssi2_native_used (ssi2_native_used),
-        .ssi1_audio       (ssi1_audio),
-        .ssi2_audio       (ssi2_audio)
-    );
-
-endmodule
 /* verilator lint_on PINCONNECTEMPTY */
-/* verilator lint_on DECLFILENAME */
