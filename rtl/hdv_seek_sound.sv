@@ -66,27 +66,39 @@ module hdv_seek_sound #(
     // ------------------------------------------------------------------
     localparam [20:0] DUR_SHORT = 21'd744_545;    //  52 ms
     localparam [20:0] DUR_LONG  = 21'd1_918_636;  // 134 ms
-    localparam [20:0] ATK_LEN   = ATK_MS * 21'd14_318;   // ms -> machine clks
-    localparam [20:0] REL_LEN   = REL_MS * 21'd14_318;
+    // computed in full width, then sliced
+    localparam [31:0] ATK_LEN32 = ATK_MS * 21'd14_318;   // ms -> machine clks
+    localparam [31:0] REL_LEN32 = REL_MS * 21'd14_318;
+    localparam [20:0] ATK_LEN   = ATK_LEN32[20:0];
+    localparam [20:0] REL_LEN   = REL_LEN32[20:0];
     localparam [20:0] REL_OFF_S = DUR_SHORT - REL_LEN;   // 658,636
     localparam [20:0] REL_OFF_L = DUR_LONG  - REL_LEN;   // 1,746,818
 
     // body oscillator: inc = f * 2^32 / 14.31818e6 (~299.97 per Hz)
-    localparam [31:0] INC_START = (64'd4294967296 * BODY_START_HZ) / 64'd14318180;
-    localparam [31:0] INC_END   = (64'd4294967296 * BODY_END_HZ)   / 64'd14318180;
+    // computed 64-bit, explicitly sliced to 32
+    localparam [63:0] INC_START64 = (64'd4294967296 * BODY_START_HZ) / 64'd14318180;
+    localparam [63:0] INC_END64   = (64'd4294967296 * BODY_END_HZ)   / 64'd14318180;
+    localparam [31:0] INC_START = INC_START64[31:0];
+    localparam [31:0] INC_END   = INC_END64[31:0];
     // sweep span is UNSIGNED magnitude: the sweep is bidirectional, so
     // BODY_END_HZ may be above OR below BODY_START_HZ (preset Q rises).
     localparam [31:0] INC_SPAN = (INC_START > INC_END) ? (INC_START - INC_END)
                                                        : (INC_END - INC_START);
     // step once per SWEEP_DIV clocks so the full span is covered by the end
     // of the seek: DIV = dur_clks / span (25 bits, span!=0 guarded)
-    localparam [24:0] SWEEP_DIV_S = 25'd744545  / (INC_SPAN != 0 ? INC_SPAN : 1);
-    localparam [24:0] SWEEP_DIV_L = 25'd1918636 / (INC_SPAN != 0 ? INC_SPAN : 1);
+    localparam [31:0] SWEEP_DIV_S32 = 32'd744545  / (INC_SPAN != 0 ? INC_SPAN : 32'd1);
+    localparam [31:0] SWEEP_DIV_L32 = 32'd1918636 / (INC_SPAN != 0 ? INC_SPAN : 32'd1);
+    localparam [24:0] SWEEP_DIV_S = SWEEP_DIV_S32[24:0];  // quotients <= dividends
+    localparam [24:0] SWEEP_DIV_L = SWEEP_DIV_L32[24:0];
 
     // scrape/swell period in machine clocks (20 bits: 14.318e6/55 = 260,330
     // max at the soft preset - a 16-bit counter would silently wrap)
-    localparam [19:0] SCRAPE_S = 20'd14_318_180 / SCRAPE_HZ_S[19:0];
-    localparam [19:0] SCRAPE_L = 20'd14_318_180 / SCRAPE_HZ_L[19:0];
+    // 14_318_180 needs 24 bits - a 20-bit dividend literal wrapped it to
+    // 686,692 (≈1.5 kHz swell instead of the intended 55/70 Hz).
+    localparam [31:0] SCRAPE_S32 = 32'd14_318_180 / SCRAPE_HZ_S;
+    localparam [31:0] SCRAPE_L32 = 32'd14_318_180 / SCRAPE_HZ_L;
+    localparam [19:0] SCRAPE_S = SCRAPE_S32[19:0];
+    localparam [19:0] SCRAPE_L = SCRAPE_L32[19:0];
     localparam [19:0] SCRAPE_JIT = 20'd64;    // jitter = jit[9:0]*64 clks
                                               // = 0..4.5 ms (+/- ~3%)
 
@@ -105,6 +117,11 @@ module hdv_seek_sound #(
     reg [24:0] sweep_div;   // latched per duration
     reg [19:0] scrape_per;  // latched per duration
     reg [20:0] rel_off;     // latched release start
+    // edge progress in full 32-bit width: elapsed <= ATK_LEN so the product
+    // (<= 1.87e9) and (dur - elapsed) <= REL_LEN (<= 3.52e9) never wrap 32
+    // bits, and the quotients are bounded by EDGE_SCALE (<= 8192)
+    wire [31:0] atk_prog = (elapsed * 32'd8192) / ATK_LEN;
+    wire [31:0] rel_prog = ((dur - elapsed) * 32'd8192) / REL_LEN;
 
     reg        hist_valid;
     reg [15:0] hist_sector;
@@ -270,10 +287,10 @@ module hdv_seek_sound #(
                 // edge envelope (attack, then release window)
                 if (elapsed < ATK_LEN) begin
                     edge_len <= ATK_LEN;
-                    edge_mul <= (elapsed * EDGE_SCALE) / ATK_LEN;
+                    edge_mul <= atk_prog[15:0];
                 end else if (elapsed >= rel_off) begin
                     edge_len <= REL_LEN;
-                    edge_mul <= ((dur - elapsed) * EDGE_SCALE) / REL_LEN;
+                    edge_mul <= rel_prog[15:0];
                 end else begin
                     edge_mul <= EDGE_SCALE;
                 end
@@ -303,11 +320,11 @@ module hdv_seek_sound #(
                 reg signed [27:0] v28;
                 reg signed [35:0] p36;
                 reg signed [35:0] s36;
-                v28 = ((body_s >>> BODY_SHIFT) + (grit_s >>> GRIT_SHIFT)) * env_q; // +/-10.2M max, 28 bit
+                v28 = ((body_s >>> BODY_SHIFT) + (grit_s >>> GRIT_SHIFT)) * env_q; // signed*signed, 28-bit assign
                 p36 = v28 >>> 15;                          // +/-310
                 s36 = (p36 * edge_q) >>> (13 + OUT_SHIFT); // +/-310
                 if (s36 > 36'sd32767)       sample <= 16'sd32767;
-                else if (s36 < -36'sd32768) sample <= -16'sd32768;
+                else if (s36 < -$signed(36'd32768)) sample <= -$signed(16'd32768);
                 else                        sample <= s36[15:0];
             end
         end

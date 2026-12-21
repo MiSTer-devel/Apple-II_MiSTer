@@ -1005,12 +1005,40 @@ end
 // level (img_size != 0 = disk present).  The WOZ takes IMG_MOUNTED as a
 // LEVEL that stays high while the image is mounted.
 always @(posedge clk_sys) begin
-	if (img_mounted[0])
-		disk_mount[0] <= img_size != 0;
+	if (img_mounted[0]) begin
+		disk_mount_re[0] <= 1'b0;
+		if (img_size != 0) begin
+			if (disk_mount[0]) begin
+				disk_mount[0]    <= 1'b0;
+				disk_mount_re[0] <= 1'b1;
+			end else begin
+				disk_mount[0]    <= 1'b1;
+			end
+		end else begin
+			disk_mount[0] <= 1'b0;
+		end
+	end else if (disk_mount_re[0]) begin
+		disk_mount_re[0] <= 1'b0;
+		disk_mount[0]    <= 1'b1;
+	end
 end
 always @(posedge clk_sys) begin
-	if (img_mounted[2])
-		disk_mount[1] <= img_size != 0;
+	if (img_mounted[2]) begin
+		disk_mount_re[1] <= 1'b0;
+		if (img_size != 0) begin
+			if (disk_mount[1]) begin
+				disk_mount[1]    <= 1'b0;
+				disk_mount_re[1] <= 1'b1;
+			end else begin
+				disk_mount[1]    <= 1'b1;
+			end
+		end else begin
+			disk_mount[1] <= 1'b0;
+		end
+	end else if (disk_mount_re[1]) begin
+		disk_mount_re[1] <= 1'b0;
+		disk_mount[1]    <= 1'b1;
+	end
 end
 	
 wire D1_ACTIVE,D2_ACTIVE;
@@ -1020,6 +1048,7 @@ wire D1_STEP_ACTIVE,D2_STEP_ACTIVE;
 wire D1_TRACK_ZERO_STEP,D2_TRACK_ZERO_STEP;
 wire [1:0] DISK_READY;	// unused in WOZ mode (no track buffer)
 reg [1:0]disk_mount;
+reg [1:0]disk_mount_re = 2'b00;
 
 
 
