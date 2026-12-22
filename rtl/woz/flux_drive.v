@@ -428,6 +428,88 @@ module flux_drive (
         end
     endtask
 
+    //=========================================================================
+    // Cross-track angular rescale (AppleWin GH#1022).
+    // When the head steps between tracks of different bit-length while the
+    // spindle keeps spinning, the angular position is preserved by scaling:
+    //     new_pos = (old_pos * new_len) / old_len + 7   (wrapped to new_len)
+    // The length ratio is precomputed as 17-bit fixed-point by a 34-cycle
+    // restoring division during the track-load window, then applied with a
+    // single multiply exactly on the TRACK_LOAD_COMPLETE cycle (the cycle the
+    // plain wrap used to run). Truncation error stays under ~0.4 bit-cell.
+    //=========================================================================
+    reg  [16:0] xtrk_ang_len;        // angular reference: length of the track the position is on
+    reg  [17:0] xtrk_ratio;          // (new_len << 17) / old_len, 17 fractional bits
+    reg         xtrk_ratio_valid;    // ratio ready to apply on next load-complete
+    reg         xtrk_div_active;     // iterative ratio division in progress
+    reg  [5:0]  xtrk_cnt;            // division step 0..33
+    reg  [33:0] xtrk_dividend;       // new_len << 17 (34 bits)
+    reg  [33:0] xtrk_rem;            // running remainder
+    reg  [17:0] xtrk_q;              // quotient (ratio)
+
+    // Edge-detect TRACK_BIT_COUNT (fires at load start, before load-complete).
+    wire        xtrk_tbc_changed = (prev_track_bit_count != TRACK_BIT_COUNT) && (TRACK_BIT_COUNT > 0);
+    // Divide only when the lengths differ; same-length loads need no rescale.
+    wire        xtrk_div_trigger = xtrk_tbc_changed && motor_spinning
+                                 && (xtrk_ang_len > 17'd0)
+                                 && (xtrk_ang_len != TRACK_BIT_COUNT[16:0]);
+    // Restoring-division working signals (index clamped for part-select range).
+    wire [5:0]  xtrk_bitidx   = (xtrk_cnt < 6'd34) ? (6'd33 - xtrk_cnt) : 6'd0;
+    wire [33:0] xtrk_divisor  = {17'd0, xtrk_ang_len};   // zero-extended old_len
+    wire [34:0] xtrk_rbase    = {xtrk_rem, xtrk_dividend[xtrk_bitidx]};
+    wire        xtrk_do_sub   = (xtrk_rbase >= {1'd0, xtrk_divisor});
+    wire [33:0] xtrk_rem_next = xtrk_do_sub ? (xtrk_rbase[33:0] - xtrk_divisor) : xtrk_rbase[33:0];
+    // Quotient bits are produced at division steps 16..33.
+    wire [5:0]  xtrk_qidx     = (xtrk_cnt >= 6'd16) ? (6'd33 - xtrk_cnt) : 6'd0;
+
+    // Apply-side rescale (combinational; consumed only at load-complete).
+    wire [34:0] xtrk_prod        = {18'd0, bit_position} * xtrk_ratio;  // 17x18 -> 35 bits
+    wire [17:0] xtrk_scaled      = xtrk_prod[34:17];                    // >> 17
+    wire [18:0] xtrk_scaled7     = {1'b0, xtrk_scaled} + 19'd7;         // + round-up
+    wire [16:0] xtrk_rescaled_pos= (xtrk_scaled7 >= {2'd0, track_bit_count_17}) ? 17'd0 : xtrk_scaled7[16:0];
+
+    always @(posedge CLK_14M or posedge RESET) begin
+        if (RESET) begin
+            xtrk_ang_len       <= 17'd0;
+            xtrk_ratio         <= 18'd0;
+            xtrk_ratio_valid   <= 1'b0;
+            xtrk_div_active    <= 1'b0;
+            xtrk_cnt           <= 6'd0;
+            xtrk_dividend      <= 34'd0;
+            xtrk_rem           <= 34'd0;
+            xtrk_q             <= 18'd0;
+        end else begin
+            // Sole writer of all xtrk_* state; branches are mutually exclusive.
+            if (TRACK_LOAD_COMPLETE && motor_spinning) begin
+                // New track active: update angular reference, consume the ratio.
+                xtrk_ang_len       <= TRACK_BIT_COUNT[16:0];
+                xtrk_ratio_valid   <= 1'b0;
+            end else if (xtrk_div_trigger) begin
+                // Start division: old_len = xtrk_ang_len, new_len = TRACK_BIT_COUNT.
+                xtrk_div_active    <= 1'b1;
+                xtrk_ratio_valid   <= 1'b0;
+                xtrk_cnt           <= 6'd0;
+                xtrk_dividend      <= {TRACK_BIT_COUNT[16:0], 17'd0};      // new_len << 17 (33 bits)
+                xtrk_rem           <= 34'd0;
+                xtrk_q             <= 18'd0;
+            end else if (xtrk_div_active) begin
+                if (xtrk_cnt < 6'd34) begin
+                    xtrk_rem <= xtrk_rem_next;
+                    if (xtrk_cnt >= 6'd16)
+                        xtrk_q[xtrk_qidx[4:0]] <= xtrk_do_sub;
+                    xtrk_cnt <= xtrk_cnt + 6'd1;
+                end else begin
+                    // Division complete: ratio = q (18-bit, 17 fractional bits).
+                    xtrk_ratio         <= xtrk_q;
+                    xtrk_ratio_valid   <= 1'b1;
+                    xtrk_div_active    <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // Read-only view for the main block's load-complete apply.
+
     wire [15:0] raw_byte_index = {2'b00, effective_bit_position[16:3]};    // effective_bit_position / 8 (14-bit result zero-extended)
     wire [31:0] max_byte_index_full = (TRACK_BIT_COUNT - 32'd1) >> 3;
     wire [15:0] max_byte_index = (TRACK_BIT_COUNT > 0) ? max_byte_index_full[15:0] : 16'd0;
@@ -1340,8 +1422,12 @@ module flux_drive (
             // continuity, but FLUX tracks are rare and the common 5.25"
             // protection disks are all bitstream WOZ2.
             if (TRACK_LOAD_COMPLETE && motor_spinning) begin
-                if (track_bit_count_17 > 0 && bit_position >= track_bit_count_17) begin
-                    // Wrap via the same modulo as effective_bit_position
+                if (xtrk_ratio_valid) begin
+                    // Cross-track rescale (AppleWin GH#1022); lands on the same
+                    // cycle the plain wrap used to. Read-only here.
+                    bit_position <= xtrk_rescaled_pos;
+                end else if (track_bit_count_17 > 0 && bit_position >= track_bit_count_17) begin
+                    // Fallback wrap when no ratio is ready (first/same-length/fast load).
                     bit_position <= effective_bit_position;
                 end
                 // else: keep bit_position as-is
